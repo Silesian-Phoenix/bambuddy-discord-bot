@@ -63,11 +63,11 @@ class BambuddyClient:
         }
 
     def _url(self, path: str) -> str:
-        return f"{self.base_url}/api{path}"
+        return f"{self.base_url}/api/v1{path}"
 
     async def get_printers(self) -> list[dict]:
         async with aiohttp.ClientSession(headers=self.headers) as session:
-            async with session.get(self._url("/printers")) as resp:
+            async with session.get(self._url("/printers/")) as resp:
                 resp.raise_for_status()
                 return await resp.json()
 
@@ -77,8 +77,11 @@ class BambuddyClient:
                 resp.raise_for_status()
                 return await resp.json()
 
-    async def upload_file(self, file_path: str, filename: str) -> dict:
+    async def upload_file(self, file_path: str, filename: str, folder_id: str | None = None) -> dict:
         """Upload a .gcode.3mf file to Bambuddy's file manager."""
+        url = self._url("/library/files")
+        if folder_id:
+            url += f"?folder_id={folder_id}"
         async with aiohttp.ClientSession(headers=self.headers) as session:
             async with aiofiles.open(file_path, "rb") as f:
                 data = aiohttp.FormData()
@@ -88,7 +91,7 @@ class BambuddyClient:
                     filename=filename,
                     content_type="application/octet-stream",
                 )
-                async with session.post(self._url("/files"), data=data) as resp:
+                async with session.post(url, data=data) as resp:
                     resp.raise_for_status()
                     return await resp.json()
 
@@ -96,16 +99,16 @@ class BambuddyClient:
         """Add an uploaded file to the print queue for a printer."""
         payload = {
             "printer_id": printer_id,
-            "file_id": file_id,
-            "filename": filename,
+            "library_file_id": file_id,
+            #"filename": filename,
         }
         async with aiohttp.ClientSession(headers=self.headers) as session:
-            async with session.post(self._url("/queue"), json=payload) as resp:
+            async with session.post(self._url("/queue/"), json=payload) as resp:
                 resp.raise_for_status()
                 return await resp.json()
 
     async def get_queue(self, printer_id: str | None = None) -> list[dict]:
-        url = self._url("/queue")
+        url = self._url("/queue/")
         if printer_id:
             url += f"?printer_id={printer_id}"
         async with aiohttp.ClientSession(headers=self.headers) as session:
@@ -390,7 +393,7 @@ async def show_queue(ctx: commands.Context):
 
     lines = []
     for i, item in enumerate(queue, 1):
-        name = item.get("filename", item.get("name", "Unknown"))
+        name = item.get("library_file_name", item.get("name", "Unknown"))
         lines.append(f"**{i}.** `{name}`")
 
     embed = discord.Embed(
@@ -416,14 +419,17 @@ async def printer_status(ctx: commands.Context):
     )
     embed.add_field(name="State", value=f"{printer_state_emoji(state)} {state.capitalize()}", inline=True)
 
-    if progress := status.get("print_progress") or status.get("mc_percent"):
+    if filename := status.get("current_print"):
+        embed.add_field(name="Current Print", value=f"`{filename}`", inline=True)
+
+    if progress := status.get("progress"):
         embed.add_field(name="Progress", value=f"{progress}%", inline=True)
 
     if layer := status.get("layer_num"):
-        total = status.get("total_layer_num", "?")
+        total = status.get("total_layers", "?")
         embed.add_field(name="Layer", value=f"{layer} / {total}", inline=True)
 
-    if remaining := status.get("mc_remaining_time"):
+    if remaining := status.get("remaining_time"):
         h, m = divmod(int(remaining), 60)
         embed.add_field(name="Time Remaining", value=f"{h}h {m}m", inline=True)
 
@@ -465,7 +471,7 @@ async def ping_bambuddy(ctx: commands.Context):
     try:
         async with aiohttp.ClientSession() as session:
             async with session.get(
-                f"{BAMBUDDY_URL}/api/health",
+                f"{BAMBUDDY_URL}/health",
                 headers={"X-API-Key": BAMBUDDY_API_KEY},
                 timeout=aiohttp.ClientTimeout(total=5),
             ) as resp:
