@@ -43,8 +43,6 @@ A Discord bot that monitors a **Forum channel** for `.gcode.3mf` uploads and aut
 
 ## Installation
 
-### Option A — Python directly
-
 ```bash
 git clone <this-repo>
 cd bambuddy-discord-bot
@@ -53,21 +51,62 @@ pip install -r requirements.txt
 
 cp .env.example .env
 # Edit .env with your values
-nano .env
+nano .env   # or open in any text editor
 
 python bot.py
 ```
 
-### Option B — Docker Compose
+### Running in the background (Linux/macOS)
 
+Using `screen` (simplest):
 ```bash
-cp .env.example .env
-# Edit .env with your values
-nano .env
-
-docker compose up -d
-docker compose logs -f
+screen -S bambuddy-bot
+python bot.py
+# Detach with Ctrl+A then D
+# Reattach with: screen -r bambuddy-bot
 ```
+
+Using `nohup`:
+```bash
+nohup python bot.py > bot.log 2>&1 &
+echo "PID: $!"   # save this to kill it later
+```
+
+### Auto-start on boot (Linux systemd)
+
+Create `/etc/systemd/system/bambuddy-bot.service`:
+```ini
+[Unit]
+Description=Bambuddy Discord Bot
+After=network.target
+
+[Service]
+WorkingDirectory=/path/to/bambuddy-discord-bot
+ExecStart=/usr/bin/python3 /path/to/bambuddy-discord-bot/bot.py
+Restart=always
+RestartSec=10
+EnvironmentFile=/path/to/bambuddy-discord-bot/.env
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then enable and start it:
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable bambuddy-bot
+sudo systemctl start bambuddy-bot
+sudo journalctl -u bambuddy-bot -f   # view logs
+```
+
+### Windows
+
+Run directly:
+```bat
+python bot.py
+```
+
+Or set it up as a Task Scheduler task pointing to `python bot.py` in the project folder.
 
 ---
 
