@@ -61,11 +61,22 @@ def get(file_id: str) -> dict | None:
     return _registry.get(str(file_id))
 
 
+def _stem(filename: str) -> str:
+    """Return the base filename with all extensions stripped, lowercased."""
+    return Path(filename).name.lower().split(".")[0]
+
+
 def find_by_filename(filename: str) -> str | None:
-    """Return the file_id for the first unfinished job whose filename matches."""
-    base = Path(filename).name.lower()
+    """Return the file_id for the first unfinished job whose filename matches.
+
+    Compares stems only (strips all extensions) so that Bambuddy returning
+    e.g. 'myprint' still matches a stored filename of 'myprint.gcode.3mf'.
+    """
+    if not filename:
+        return None
+    candidate = _stem(filename)
     for fid, job in _registry.items():
-        if Path(job["filename"]).name.lower() == base and not job.get("notified_finish"):
+        if _stem(job["filename"]) == candidate and not job.get("notified_finish"):
             return fid
     return None
 
