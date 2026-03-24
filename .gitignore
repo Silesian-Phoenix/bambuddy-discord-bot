@@ -6,6 +6,7 @@
 
 # Runtime state
 jobs.json
+approvals.json
 
 # Python
 __pycache__/

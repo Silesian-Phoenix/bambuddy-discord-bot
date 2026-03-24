@@ -1,109 +1,94 @@
 """
-Handles incoming .gcode.3mf file submissions from Discord forum threads:
-  - on_thread_create  → picks up the starter message
-  - on_message        → picks up re-uploads in existing threads
-  - process_print_submission → download → upload to Bambuddy → queue → notify
+Handles the !print command.
+
+Superusers (SUPERUSER_IDS) → immediate download → upload → queue.
+Everyone else              → approval request posted; approver reacts to proceed.
 """
 
-import asyncio
 import logging
 import tempfile
-import aiohttp
 import discord
 from discord.ext import commands
 from pathlib import Path
 
 import config
-import job_registry
+import approval_registry
+import print_job
 from utils import (
     is_gcode_3mf,
     member_is_allowed,
+    is_superuser,
     download_attachment,
     sanitize_folder_name,
-    format_queue_position,
-    printer_state_emoji,
 )
 
 log = logging.getLogger("bambuddy-bot")
+
+_APPROVE_EMOJI = "✅"
+_DENY_EMOJI    = "❌"
 
 
 class SubmissionCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        approval_registry.load()
 
     @property
     def bambuddy(self):
         return self.bot.bambuddy
 
-    # ── Events ────────────────────────────────────────────────────────────────
+    # ── Command ───────────────────────────────────────────────────────────────
 
-    @commands.Cog.listener()
-    async def on_thread_create(self, thread: discord.Thread):
-        """Fired when a new forum thread is created."""
+    @commands.command(name="print", help="Submit a .gcode.3mf file for printing.")
+    async def print_cmd(self, ctx: commands.Context):
+        """Usage: attach a .gcode.3mf file to your !print message."""
+
+        # Must be inside a forum thread we're watching
+        if not isinstance(ctx.channel, discord.Thread):
+            await ctx.send(embed=discord.Embed(
+                title="❌ Wrong Channel",
+                description="Use `!print` inside a forum thread in the print-request channel.",
+                color=discord.Color.red(),
+            ))
+            return
+
+        thread: discord.Thread = ctx.channel
         if thread.parent_id != config.FORUM_CHANNEL_ID:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Wrong Channel",
+                description="Use `!print` inside a forum thread in the print-request channel.",
+                color=discord.Color.red(),
+            ))
             return
 
-        await asyncio.sleep(1.5)  # wait for starter message to be available
-
-        try:
-            starter_msg = await thread.fetch_message(thread.id)
-        except discord.NotFound:
-            async for msg in thread.history(limit=5, oldest_first=True):
-                if msg.attachments:
-                    starter_msg = msg
-                    break
-            else:
-                return
-
-        if any(is_gcode_3mf(a) for a in starter_msg.attachments):
-            await self.process_print_submission(thread, starter_msg)
-
-    @commands.Cog.listener()
-    async def on_message(self, message: discord.Message):
-        """Picks up re-uploads posted as follow-up messages in forum threads."""
-        if message.author.bot:
-            return
-        if not isinstance(message.channel, discord.Thread):
-            return
-
-        thread: discord.Thread = message.channel
-        if thread.parent_id != config.FORUM_CHANNEL_ID:
-            return
-        if message.id == thread.id:  # starter message is handled by on_thread_create
-            return
-
-        if any(is_gcode_3mf(a) for a in message.attachments):
-            await self.process_print_submission(thread, message)
-
-    # ── Core submission flow ──────────────────────────────────────────────────
-
-    async def process_print_submission(self, thread: discord.Thread, message: discord.Message):
-        """Download → upload to Bambuddy folder → add to queue → reply with status."""
-        member = message.author
-        if isinstance(member, discord.User):
-            try:
-                member = await thread.guild.fetch_member(message.author.id)
-            except discord.NotFound:
-                pass
-
+        # Role gate
+        member = ctx.author
         if not member_is_allowed(member, config.ALLOWED_ROLE_IDS):
-            await thread.send(embed=discord.Embed(
+            await ctx.send(embed=discord.Embed(
                 title="❌ Not Authorized",
                 description="You don't have the required role to submit print jobs.",
                 color=discord.Color.red(),
             ))
             return
 
-        gcode_attachments = [a for a in message.attachments if is_gcode_3mf(a)]
-        if not gcode_attachments:
+        # File attachment check
+        gcode_files = [a for a in ctx.message.attachments if is_gcode_3mf(a)]
+        if not gcode_files:
+            await ctx.send(embed=discord.Embed(
+                title="❌ No File Attached",
+                description="Attach a `.gcode.3mf` file to your `!print` message.",
+                color=discord.Color.red(),
+            ))
             return
 
-        attachment = gcode_attachments[0]
-        filename = attachment.filename
-        size_mb = attachment.size / (1024 * 1024)
+        attachment = gcode_files[0]
+        filename   = attachment.filename
+        size_mb    = attachment.size / (1024 * 1024)
+        folder_name = sanitize_folder_name(thread.name)
 
+        # Size guard
         if size_mb > config.MAX_FILE_SIZE_MB:
-            await thread.send(embed=discord.Embed(
+            await ctx.send(embed=discord.Embed(
                 title="❌ File Too Large",
                 description=(
                     f"`{filename}` is **{size_mb:.1f} MB** — "
@@ -113,106 +98,97 @@ class SubmissionCog(commands.Cog):
             ))
             return
 
-        status_msg = await thread.send(embed=discord.Embed(
+        if is_superuser(member, config.SUPERUSER_IDS):
+            await self._process_immediately(ctx, thread, attachment, filename, size_mb, folder_name)
+        else:
+            await self._request_approval(ctx, thread, attachment, filename, size_mb, folder_name)
+
+    # ── Immediate path (superusers) ───────────────────────────────────────────
+
+    async def _process_immediately(
+        self,
+        ctx: commands.Context,
+        thread: discord.Thread,
+        attachment: discord.Attachment,
+        filename: str,
+        size_mb: float,
+        folder_name: str,
+    ) -> None:
+        status_msg = await ctx.send(embed=discord.Embed(
             title="⏳ Processing Print Job",
             description=f"Downloading `{filename}`…",
             color=discord.Color.blurple(),
         ))
 
-        async def update_status(desc: str, title: str = "⏳ Processing Print Job", color=discord.Color.blurple()):
-            await status_msg.edit(embed=discord.Embed(title=title, description=desc, color=color))
-
         with tempfile.TemporaryDirectory() as tmpdir:
             local_path = str(Path(tmpdir) / filename)
-
-            # 1 — Download
             try:
                 await download_attachment(attachment, local_path)
                 log.info("Downloaded %s (%.1f MB)", filename, size_mb)
             except Exception as e:
                 log.exception("Download failed: %s", e)
-                await update_status(f"Failed to download `{filename}`:\n```{e}```", "❌ Download Failed", discord.Color.red())
+                await status_msg.edit(embed=discord.Embed(
+                    title="❌ Download Failed",
+                    description=f"Failed to download `{filename}`:\n```{e}```",
+                    color=discord.Color.red(),
+                ))
                 return
 
-            folder_name = sanitize_folder_name(thread.name)
-            await update_status(f"Uploading `{filename}` to Bambuddy (folder: `{folder_name}`)…")
+            await print_job.run(
+                self.bambuddy, local_path, filename, size_mb,
+                folder_name, thread, ctx.author, status_msg,
+            )
 
-            # 2 — Resolve/create folder then upload
-            try:
-                folder_id = await self.bambuddy.get_or_create_folder(folder_name)
-                log.info("Using folder '%s' (id=%s)", folder_name, folder_id)
-                upload_result = await self.bambuddy.upload_file(local_path, filename, folder_id=folder_id)
-                file_id = upload_result.get("id") or upload_result.get("file_id")
-                log.info("Uploaded %s → file_id=%s", filename, file_id)
-            except aiohttp.ClientResponseError as e:
-                log.exception("Upload failed: %s", e)
-                await update_status(
-                    f"Bambuddy rejected the upload (HTTP {e.status}).\n```{e.message}```",
-                    "❌ Upload Failed", discord.Color.red(),
-                )
-                return
-            except Exception as e:
-                log.exception("Upload failed: %s", e)
-                await update_status(f"Upload error:\n```{e}```", "❌ Upload Failed", discord.Color.red())
-                return
+    # ── Approval path (regular users) ─────────────────────────────────────────
 
-        # Register for status notifications (outside the tempdir block)
-        job_registry.register(
-            file_id=file_id,
+    async def _request_approval(
+        self,
+        ctx: commands.Context,
+        thread: discord.Thread,
+        attachment: discord.Attachment,
+        filename: str,
+        size_mb: float,
+        folder_name: str,
+    ) -> None:
+        if not config.APPROVER_ID:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Approval Not Configured",
+                description=(
+                    "Print approval is required but `APPROVER_ID` is not set. "
+                    "Ask an admin to configure it."
+                ),
+                color=discord.Color.red(),
+            ))
+            return
+
+        approver_mention = f"<@{config.APPROVER_ID}>"
+        embed = discord.Embed(
+            title="🔐 Print Approval Required",
+            color=discord.Color.orange(),
+        )
+        embed.add_field(name="File",         value=f"`{filename}`",      inline=False)
+        embed.add_field(name="Size",         value=f"{size_mb:.2f} MB", inline=True)
+        embed.add_field(name="Requested by", value=ctx.author.mention,  inline=True)
+        embed.set_footer(text=f"React {_APPROVE_EMOJI} to approve or {_DENY_EMOJI} to deny.")
+
+        request_msg = await ctx.send(content=approver_mention, embed=embed)
+        await request_msg.add_reaction(_APPROVE_EMOJI)
+        await request_msg.add_reaction(_DENY_EMOJI)
+
+        approval_registry.add(
+            message_id=request_msg.id,
             thread_id=thread.id,
             guild_id=thread.guild.id,
-            user_id=message.author.id,
+            user_id=ctx.author.id,
             filename=filename,
+            attachment_url=attachment.url,
+            size_bytes=attachment.size,
+            folder_name=folder_name,
         )
-
-        await update_status(f"Adding `{filename}` to print queue…")
-
-        # 3 — Get current printer state for the success embed
-        try:
-            printer_status = await self.bambuddy.get_printer_status(config.PRINTER_ID)
-            state = printer_status.get("state", "unknown")
-        except Exception:
-            state = "unknown"
-
-        # 4 — Add to queue
-        try:
-            await self.bambuddy.add_to_queue(config.PRINTER_ID, file_id, filename)
-            log.info("Queued %s for printer %s", filename, config.PRINTER_ID)
-        except aiohttp.ClientResponseError as e:
-            log.exception("Queue failed: %s", e)
-            await update_status(
-                f"Could not add to queue (HTTP {e.status}).\n```{e.message}```",
-                "❌ Queue Failed", discord.Color.red(),
-            )
-            return
-        except Exception as e:
-            log.exception("Queue failed: %s", e)
-            await update_status(f"Queue error:\n```{e}```", "❌ Queue Failed", discord.Color.red())
-            return
-
-        # 5 — Get queue position
-        try:
-            queue = await self.bambuddy.get_queue(config.PRINTER_ID)
-            position = next(
-                (i + 1 for i, item in enumerate(queue) if item.get("file_id") == file_id),
-                len(queue),
-            )
-        except Exception:
-            position = None
-
-        # 6 — Success embed
-        embed = discord.Embed(title="✅ Print Job Queued!", color=discord.Color.green())
-        embed.add_field(name="File",         value=f"`{filename}`",         inline=False)
-        embed.add_field(name="Folder",       value=f"`{folder_name}`",      inline=False)
-        embed.add_field(name="Submitted by", value=message.author.mention,  inline=True)
-        embed.add_field(name="Printer Status", value=f"{printer_state_emoji(state)} {state.capitalize()}", inline=True)
-        if position is not None:
-            embed.add_field(name="Queue Position", value=format_queue_position(position), inline=True)
-        embed.add_field(name="File Size", value=f"{size_mb:.2f} MB", inline=True)
-        embed.set_footer(text=f"Bambuddy • {config.BAMBUDDY_URL}")
-
-        await status_msg.edit(embed=embed)
-        log.info("Successfully queued %s for %s", filename, message.author)
+        log.info(
+            "Approval request posted for %s (message_id=%s user=%s)",
+            filename, request_msg.id, ctx.author,
+        )
 
 
 async def setup(bot: commands.Bot) -> None:

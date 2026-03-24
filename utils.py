@@ -37,11 +37,19 @@ def member_is_allowed(member: discord.Member, allowed_role_ids: set[int]) -> boo
     return bool(allowed_role_ids.intersection({r.id for r in member.roles}))
 
 
-async def download_attachment(attachment: discord.Attachment, dest: str) -> None:
-    """Stream-download a Discord attachment to a local path."""
+def is_superuser(member: discord.Member, superuser_ids: set[int]) -> bool:
+    return member.id in superuser_ids
+
+
+async def download_url(url: str, dest: str) -> None:
+    """Stream-download any URL to a local path."""
     async with aiohttp.ClientSession() as session:
-        async with session.get(attachment.url) as resp:
+        async with session.get(url) as resp:
             resp.raise_for_status()
             async with aiofiles.open(dest, "wb") as f:
                 async for chunk in resp.content.iter_chunked(1024 * 64):
                     await f.write(chunk)
+
+
+async def download_attachment(attachment: discord.Attachment, dest: str) -> None:
+    await download_url(attachment.url, dest)

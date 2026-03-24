@@ -16,5 +16,15 @@ ALLOWED_ROLE_IDS: set[int] = (
     if ALLOWED_ROLE_IDS_RAW else set()
 )
 
+# Comma-separated Discord user IDs that can queue prints without approval
+SUPERUSER_IDS_RAW = os.getenv("SUPERUSER_IDS", "")
+SUPERUSER_IDS: set[int] = (
+    {int(u.strip()) for u in SUPERUSER_IDS_RAW.split(",") if u.strip()}
+    if SUPERUSER_IDS_RAW else set()
+)
+
+# Single Discord user ID that reacts ✅/❌ to approve or deny pending requests
+APPROVER_ID: int = int(os.getenv("APPROVER_ID", "0"))
+
 MAX_FILE_SIZE_MB      = float(os.getenv("MAX_FILE_SIZE_MB", "250"))
 POLL_INTERVAL_SECONDS = int(os.getenv("POLL_INTERVAL_SECONDS", "30"))

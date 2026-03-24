@@ -37,7 +37,8 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 bot.bambuddy = BambuddyClient(config.BAMBUDDY_URL, config.BAMBUDDY_API_KEY)
 
 EXTENSIONS = [
-    "cogs.submission",  # file upload flow + discord events
+    "cogs.submission",  # !print command — immediate (superuser) or approval path
+    "cogs.approvals",   # reaction handler — approve/deny pending requests
     "cogs.commands",    # !queue, !status, !printers, !pingbuddy
     "cogs.monitor",     # printer poll loop + notifications
 ]
