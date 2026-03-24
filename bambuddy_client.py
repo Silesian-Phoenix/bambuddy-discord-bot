@@ -80,6 +80,7 @@ class BambuddyClient:
         url = self._url("/queue/")
         if printer_id:
             url += f"?printer_id={printer_id}"
+            url += f"&status=pending"
         async with aiohttp.ClientSession(headers=self.headers) as session:
             async with session.get(url) as resp:
                 resp.raise_for_status()
