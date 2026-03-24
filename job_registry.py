@@ -81,6 +81,12 @@ def find_by_filename(filename: str) -> str | None:
     return None
 
 
+def get_for_queue_item(item: dict) -> dict | None:
+    """Return the registry job for a Bambuddy queue item dict, or None."""
+    file_id = str(item.get("library_file_id") or item.get("file_id") or "")
+    return _registry.get(file_id) if file_id else None
+
+
 def find_next_unstarted() -> str | None:
     """Return the file_id of the oldest job not yet notified of start.
 

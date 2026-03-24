@@ -8,6 +8,7 @@ import discord
 from discord.ext import commands
 
 import config
+import job_registry
 from utils import printer_state_emoji
 
 log = logging.getLogger("bambuddy-bot")
@@ -37,15 +38,97 @@ class CommandsCog(commands.Cog):
             ))
             return
 
-        lines = [
-            f"**{i}.** `{item.get('library_file_name', item.get('name', 'Unknown'))}`"
-            for i, item in enumerate(queue, 1)
-        ]
+        lines = []
+        for i, item in enumerate(queue, 1):
+            name = item.get("library_file_name", item.get("name", "Unknown"))
+            job  = job_registry.get_for_queue_item(item)
+            who  = f"<@{job['user_id']}>" if job else "unknown"
+            lines.append(f"**{i}.** `{name}` — {who}")
+
         await ctx.send(embed=discord.Embed(
             title=f"🖨️ Print Queue ({len(queue)} job{'s' if len(queue) != 1 else ''})",
             description="\n".join(lines),
             color=discord.Color.blurple(),
         ))
+
+    @commands.command(name="cancel", help="Cancel a queued print job by its position number.")
+    async def cancel_print(self, ctx: commands.Context, position: int = 0):
+        if position < 1:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Invalid Usage",
+                description="Provide the queue position to cancel, e.g. `!cancel 2`.",
+                color=discord.Color.red(),
+            ))
+            return
+
+        try:
+            queue = await self.bambuddy.get_queue(config.PRINTER_ID)
+        except Exception as e:
+            await ctx.send(f"❌ Could not fetch queue: `{e}`")
+            return
+
+        if position > len(queue):
+            await ctx.send(embed=discord.Embed(
+                title="❌ Invalid Position",
+                description=f"The queue only has {len(queue)} item{'s' if len(queue) != 1 else ''}.",
+                color=discord.Color.red(),
+            ))
+            return
+
+        item    = queue[position - 1]
+        item_id = str(item.get("id") or item.get("queue_id") or "")
+        name    = item.get("library_file_name", item.get("name", "Unknown"))
+        job     = job_registry.get_for_queue_item(item)
+
+        is_admin = ctx.author.id in config.SUPERUSER_IDS or ctx.author.id == config.APPROVER_ID
+        is_owner = job is not None and job["user_id"] == ctx.author.id
+
+        log.info("Cancel requested by %s for queue item %s ('%s') at position %d", ctx.author, item_id, name, position)
+        if not (is_admin or is_owner):
+            await ctx.send(embed=discord.Embed(
+                title="❌ Not Authorized",
+                description="You can only cancel your own print jobs.",
+                color=discord.Color.red(),
+            ))
+            return
+
+        if not item_id:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Cannot Cancel",
+                description="Could not determine the queue item ID from Bambuddy's response.",
+                color=discord.Color.red(),
+            ))
+            return
+
+        try:
+            await self.bambuddy.cancel_queue_item(item_id)
+        except aiohttp.ClientResponseError as e:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Cancel Failed",
+                description=f"Bambuddy returned HTTP {e.status}.\n```{e.message}```",
+                color=discord.Color.red(),
+            ))
+            return
+        except Exception as e:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Cancel Failed",
+                description=f"```{e}```",
+                color=discord.Color.red(),
+            ))
+            return
+
+        # Mark the job as finished in the registry so notifications are suppressed
+        if job:
+            job["notified_start"]  = True
+            job["notified_finish"] = True
+            job_registry.save()
+
+        await ctx.send(embed=discord.Embed(
+            title="🗑️ Job Cancelled",
+            description=f"`{name}` (position {position}) has been removed from the queue.",
+            color=discord.Color.orange(),
+        ))
+        log.info("Queue item %s ('%s') cancelled by %s", item_id, name, ctx.author)
 
     @commands.command(name="status", help="Show the current printer status.")
     async def printer_status(self, ctx: commands.Context):

@@ -83,6 +83,12 @@ class BambuddyClient:
                 resp.raise_for_status()
                 return await resp.json()
 
+    async def cancel_queue_item(self, item_id: str) -> None:
+        """Remove a job from the print queue by its queue item ID."""
+        async with aiohttp.ClientSession(headers=self.headers) as session:
+            async with session.post(self._url(f"/queue/{item_id}/cancel")) as resp:
+                resp.raise_for_status()
+
     async def get_queue(self, printer_id: str | None = None) -> list[dict]:
         url = self._url("/queue/")
         if printer_id:
