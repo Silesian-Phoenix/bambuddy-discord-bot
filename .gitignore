@@ -4,6 +4,9 @@
 # Environment
 .env
 
+# Runtime state
+jobs.json
+
 # Python
 __pycache__/
 *.py[cod]
