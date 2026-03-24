@@ -39,13 +39,19 @@ class MonitorCog(commands.Cog):
             return
 
         state = (status.get("state") or "unknown").lower()
+        log.info("Polled printer status: state=%s, current_print=%r", state, status.get("current_print"))
         current_file: str = status.get("current_print") or ""
 
-        if state == "printing" and self._prev_state != "printing":
+        #print started
+        if state == "running" and self._prev_state != "running":
             await self._on_print_started(current_file)
 
-        elif self._prev_state == "printing" and state != "printing":
-            await self._on_print_ended(state)
+        #print ended
+        elif self._prev_state == "running" and state != "running":
+            await self._on_print_ended(state) 
+
+        #elif self._prev_state == "running" and state == "errored":
+        #    await self._on_print_failed(state)
 
         self._prev_state = state
 
@@ -56,9 +62,22 @@ class MonitorCog(commands.Cog):
     # ── State-transition handlers ─────────────────────────────────────────────
 
     async def _on_print_started(self, current_file: str) -> None:
-        fid = job_registry.find_by_filename(current_file)
+        log.info("Print started — Bambuddy current_print=%r", current_file)
+
+        fid = job_registry.find_by_filename(current_file) if current_file else None
+
+        if fid is None:
+            # Bambuddy didn't return a matching filename — fall back to the
+            # oldest queued job that hasn't been notified yet.
+            fid = job_registry.find_next_unstarted()
+            if fid:
+                log.info(
+                    "No filename match for %r — using next unstarted job %s as fallback",
+                    current_file, fid,
+                )
+
         if not fid:
-            log.info("Printing started but no registered job matches '%s'", current_file)
+            log.info("Printing started but registry has no unstarted jobs")
             return
 
         self._active_job_fid = fid
@@ -87,7 +106,7 @@ class MonitorCog(commands.Cog):
                 log.info("Sent finish notification for job %s (state=%s)", fid, final_state)
             except Exception as e:
                 log.warning("Failed to send finish notification: %s", e)
-
+    
     # ── Discord notifications ─────────────────────────────────────────────────
 
     async def _get_thread(self, thread_id: int) -> discord.Thread | None:
@@ -103,20 +122,21 @@ class MonitorCog(commands.Cog):
         thread = await self._get_thread(job["thread_id"])
         if thread is None:
             return
+        user_mention = f"<@{job['user_id']}>"
         embed = discord.Embed(
             title="🖨️ Print Started!",
             description=f"`{job['filename']}` is now printing.",
             color=discord.Color.yellow(),
         )
         embed.set_footer(text=f"Bambuddy • {config.BAMBUDDY_URL}")
-        await thread.send(embed=embed)
+        await thread.send(content=user_mention, embed=embed)
 
     async def _notify_finished(self, job: dict, final_state: str) -> None:
         thread = await self._get_thread(job["thread_id"])
         if thread is None:
             return
         user_mention = f"<@{job['user_id']}>"
-        if final_state == "error":
+        if final_state == "failed":
             embed = discord.Embed(
                 title="❌ Print Error",
                 description=f"`{job['filename']}` encountered an error on the printer.",
@@ -131,6 +151,7 @@ class MonitorCog(commands.Cog):
         embed.set_footer(text=f"Bambuddy • {config.BAMBUDDY_URL}")
         # content= is required so the @mention actually pings the user
         await thread.send(content=user_mention, embed=embed)
+        
 
 
 async def setup(bot: commands.Bot) -> None:

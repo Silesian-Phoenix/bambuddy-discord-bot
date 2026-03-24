@@ -68,3 +68,15 @@ def find_by_filename(filename: str) -> str | None:
         if Path(job["filename"]).name.lower() == base and not job.get("notified_finish"):
             return fid
     return None
+
+
+def find_next_unstarted() -> str | None:
+    """Return the file_id of the oldest job not yet notified of start.
+
+    Used as a fallback when Bambuddy's current_print field is absent or doesn't
+    match any registered filename.
+    """
+    for fid, job in _registry.items():
+        if not job.get("notified_start") and not job.get("notified_finish"):
+            return fid
+    return None
