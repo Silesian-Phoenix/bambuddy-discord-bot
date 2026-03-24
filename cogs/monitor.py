@@ -39,7 +39,7 @@ class MonitorCog(commands.Cog):
             return
 
         state = (status.get("state") or "unknown").lower()
-        log.info("Polled printer status: state=%s, current_print=%r", state, status.get("current_print"))
+        #log.info("Polled printer status: state=%s, current_print=%r", state, status.get("current_print"))
         current_file: str = status.get("current_print") or ""
 
         #print started
