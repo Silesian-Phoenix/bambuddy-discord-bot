@@ -104,6 +104,42 @@ class CommandsCog(commands.Cog):
         embed.set_footer(text="⭐ = currently configured printer")
         await ctx.send(embed=embed)
 
+    @commands.command(name="clearplate", help="Clear the printer plate (approver/superuser only).")
+    async def clear_plate(self, ctx: commands.Context):
+        is_superuser = ctx.author.id in config.SUPERUSER_IDS
+        is_approver  = ctx.author.id == config.APPROVER_ID
+        if not (is_superuser or is_approver):
+            await ctx.send(embed=discord.Embed(
+                title="❌ Not Authorized",
+                description="Only superusers or the approver can clear the plate.",
+                color=discord.Color.red(),
+            ))
+            return
+
+        try:
+            await self.bambuddy.clear_plate(config.PRINTER_ID)
+        except aiohttp.ClientResponseError as e:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Clear Plate Failed",
+                description=f"Bambuddy returned HTTP {e.status}.\n```{e.message}```",
+                color=discord.Color.red(),
+            ))
+            return
+        except Exception as e:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Clear Plate Failed",
+                description=f"```{e}```",
+                color=discord.Color.red(),
+            ))
+            return
+
+        await ctx.send(embed=discord.Embed(
+            title="🧹 Plate Cleared",
+            description=f"Clear-plate command sent to printer `{config.PRINTER_ID}`.",
+            color=discord.Color.green(),
+        ))
+        log.info("Clear plate sent by %s", ctx.author)
+
     @commands.command(name="pingbuddy", help="Check if Bambuddy is reachable.")
     async def ping_bambuddy(self, ctx: commands.Context):
         try:

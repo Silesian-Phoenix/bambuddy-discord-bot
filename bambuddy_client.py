@@ -65,6 +65,13 @@ class BambuddyClient:
                     resp.raise_for_status()
                     return await resp.json()
 
+    async def clear_plate(self, printer_id: str) -> dict:
+        """Send the clear-plate command to a printer."""
+        async with aiohttp.ClientSession(headers=self.headers) as session:
+            async with session.post(self._url(f"/printers/{printer_id}/clear-plate")) as resp:
+                resp.raise_for_status()
+                return await resp.json()
+
     async def add_to_queue(self, printer_id: str, file_id: str, filename: str) -> dict:
         payload = {
             "printer_id": printer_id,
