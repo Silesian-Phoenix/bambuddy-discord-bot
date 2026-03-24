@@ -13,6 +13,7 @@ Setup:
 """
 
 import os
+import re
 import asyncio
 import logging
 import aiohttp
@@ -76,6 +77,29 @@ class BambuddyClient:
             async with session.get(self._url(f"/printers/{printer_id}/status")) as resp:
                 resp.raise_for_status()
                 return await resp.json()
+
+    async def list_folders(self) -> list[dict]:
+        """List all folders in Bambuddy's file library."""
+        async with aiohttp.ClientSession(headers=self.headers) as session:
+            async with session.get(self._url("/library/folders/")) as resp:
+                resp.raise_for_status()
+                return await resp.json()
+
+    async def create_folder(self, name: str) -> dict:
+        """Create a folder in Bambuddy's file library and return it."""
+        async with aiohttp.ClientSession(headers=self.headers) as session:
+            async with session.post(self._url("/library/folders/"), json={"name": name}) as resp:
+                resp.raise_for_status()
+                return await resp.json()
+
+    async def get_or_create_folder(self, name: str) -> str:
+        """Return the folder ID for *name*, creating it if it doesn't exist."""
+        folders = await self.list_folders()
+        for folder in folders:
+            if folder.get("name", "").lower() == name.lower():
+                return str(folder.get("id") or folder.get("folder_id"))
+        created = await self.create_folder(name)
+        return str(created.get("id") or created.get("folder_id"))
 
     async def upload_file(self, file_path: str, filename: str, folder_id: str | None = None) -> dict:
         """Upload a .gcode.3mf file to Bambuddy's file manager."""
@@ -148,6 +172,12 @@ async def download_attachment(attachment: discord.Attachment, dest: str) -> None
             async with aiofiles.open(dest, "wb") as f:
                 async for chunk in resp.content.iter_chunked(1024 * 64):
                     await f.write(chunk)
+
+
+def sanitize_folder_name(name: str) -> str:
+    """Strip characters that are invalid in folder names and truncate."""
+    name = re.sub(r'[\\/:*?"<>|]', "", name).strip()
+    return name[:100] or "Untitled"
 
 
 def format_queue_position(position: int) -> str:
@@ -238,11 +268,14 @@ async def process_print_submission(thread: discord.Thread, message: discord.Mess
             await update_status(f"Failed to download `{filename}`:\n```{e}```", "❌ Download Failed", discord.Color.red())
             return
 
-        await update_status(f"Uploading `{filename}` to Bambuddy…")
+        folder_name = sanitize_folder_name(thread.name)
+        await update_status(f"Uploading `{filename}` to Bambuddy (folder: `{folder_name}`)…")
 
-        # 2 — Upload to Bambuddy
+        # 2 — Resolve or create the destination folder, then upload
         try:
-            upload_result = await bambuddy.upload_file(local_path, filename)
+            folder_id = await bambuddy.get_or_create_folder(folder_name)
+            log.info("Using folder '%s' (id=%s)", folder_name, folder_id)
+            upload_result = await bambuddy.upload_file(local_path, filename, folder_id=folder_id)
             file_id = upload_result.get("id") or upload_result.get("file_id")
             log.info("Uploaded %s → file_id=%s", filename, file_id)
         except aiohttp.ClientResponseError as e:
@@ -298,6 +331,7 @@ async def process_print_submission(thread: discord.Thread, message: discord.Mess
         color=discord.Color.green(),
     )
     embed.add_field(name="File", value=f"`{filename}`", inline=False)
+    embed.add_field(name="Folder", value=f"`{folder_name}`", inline=False)
     embed.add_field(name="Submitted by", value=message.author.mention, inline=True)
     embed.add_field(name="Printer Status", value=f"{printer_state_emoji(state)} {state.capitalize()}", inline=True)
     if position is not None:
