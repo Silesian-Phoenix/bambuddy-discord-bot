@@ -97,7 +97,6 @@ class BambuddyClient:
         }
         if ams_mapping is not None:
             payload["ams_mapping"] = ams_mapping
-        print(f"Adding to queue with payload: {payload}")
         async with aiohttp.ClientSession(headers=self.headers) as session:
             async with session.post(self._url("/queue/"), json=payload) as resp:
                 resp.raise_for_status()

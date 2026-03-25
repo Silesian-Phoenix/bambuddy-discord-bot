@@ -55,6 +55,33 @@ async def download_attachment(attachment: discord.Attachment, dest: str) -> None
     await download_url(attachment.url, dest)
 
 
+_COLOR_EMOJIS = [
+    ("⚫", (30,  30,  30)),
+    ("⚪", (220, 220, 220)),
+    ("🔴", (220, 30,  30)),
+    ("🟠", (230, 130, 20)),
+    ("🟡", (220, 210, 30)),
+    ("🟢", (30,  160, 50)),
+    ("🔵", (30,  80,  210)),
+    ("🟣", (130, 40,  160)),
+    ("🟤", (140, 80,  40)),
+]
+
+
+def color_emoji(hex_color: str) -> str:
+    """Return the Discord circle emoji closest to the given hex color."""
+    c = hex_color.lstrip("#").upper()
+    if len(c) == 8:
+        c = c[:6]
+    if len(c) != 6:
+        return "🎨"
+    try:
+        rgb = (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16))
+    except ValueError:
+        return "🎨"
+    return min(_COLOR_EMOJIS, key=lambda e: sum((a - b) ** 2 for a, b in zip(rgb, e[1])))[0]
+
+
 def _color_distance(a: str, b: str) -> float:
     """Euclidean RGB distance between two hex color strings. Returns inf if either is unparseable."""
     def parse(c: str):

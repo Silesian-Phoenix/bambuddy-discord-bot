@@ -12,7 +12,7 @@ import discord
 import config
 import job_registry
 from bambuddy_client import BambuddyClient
-from utils import format_queue_position, printer_state_emoji, build_ams_mapping
+from utils import format_queue_position, printer_state_emoji, build_ams_mapping, color_emoji
 
 log = logging.getLogger("bambuddy-bot")
 
@@ -73,8 +73,6 @@ async def run(
     try:
         ams_slots = await bambuddy.get_ams_filaments(config.PRINTER_ID)
         file_filaments = await bambuddy.get_file_filaments(file_id)
-        log.info("Fetched AMS slots: %s", ams_slots)
-        log.info("Fetched file filament requirements: %s", file_filaments)
         if ams_slots and file_filaments:
             mapping, slot_info, err = build_ams_mapping(file_filaments, ams_slots)
             if err:
@@ -137,8 +135,9 @@ async def run(
         lines = []
         for s in ams_slot_info:
             raw = (s["actual_color"] or "").lstrip("#").upper()
-            color = "#" + (raw[:6] if len(raw) >= 6 else raw or "?")
-            lines.append(f"· {s['actual_type']} `{color}`")
+            hex_str = "#" + (raw[:6] if len(raw) >= 6 else raw or "?")
+            emoji = color_emoji(hex_str)
+            lines.append(f"{emoji} {s['actual_type']} `{hex_str}`")
         embed.add_field(name="Filaments (AMS)", value="\n".join(lines), inline=False)
     embed.set_footer(text=f"Bambuddy • {config.BAMBUDDY_URL}")
 
