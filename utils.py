@@ -53,3 +53,42 @@ async def download_url(url: str, dest: str) -> None:
 
 async def download_attachment(attachment: discord.Attachment, dest: str) -> None:
     await download_url(attachment.url, dest)
+
+
+def build_ams_mapping(
+    required: list[dict],
+    slots: list[dict],
+) -> tuple[list[int], str | None]:
+    """Match required filaments to AMS slots by material type (ignoring color).
+
+    Returns (mapping, None) on success, or ([], error_message) if any required
+    material type is not present in the AMS at all.
+
+    The returned mapping is a list of integers where position i is the AMS slot_idx
+    for the i-th filament (sorted by filament index), as expected by Bambuddy's queue API.
+    """
+    # Build a lookup: normalised material type → first matching slot_idx (int)
+    slot_by_type: dict[str, int] = {}
+    for slot in slots:
+        mat = (slot.get("type") or "").strip().lower()
+        if mat and mat not in slot_by_type:
+            slot_by_type[mat] = int(slot["slot_idx"])
+
+    mapping: list[int] = []
+    missing: list[str] = []
+
+    for filament in sorted(required, key=lambda f: f["index"]):
+        mat = (filament.get("type") or "").strip().lower()
+        if not mat:
+            # No material info — skip this slot (don't block the print)
+            continue
+        if mat in slot_by_type:
+            mapping.append(slot_by_type[mat])
+        else:
+            missing.append(filament.get("type") or mat)
+
+    if missing:
+        missing_str = ", ".join(f"`{m}`" for m in missing)
+        return [], f"Required material(s) not loaded in AMS: {missing_str}"
+
+    return mapping, None

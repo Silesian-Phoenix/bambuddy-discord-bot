@@ -12,7 +12,7 @@ import discord
 import config
 import job_registry
 from bambuddy_client import BambuddyClient
-from utils import format_queue_position, printer_state_emoji
+from utils import format_queue_position, printer_state_emoji, build_ams_mapping
 
 log = logging.getLogger("bambuddy-bot")
 
@@ -65,18 +65,40 @@ async def run(
         filename=filename,
     )
 
+    await update(f"Checking AMS filament compatibility…")
+
+    # 2 — Build AMS mapping (fail only if required material type is absent)
+    ams_mapping: list[int] | None = None
+    try:
+        ams_slots = await bambuddy.get_ams_filaments(config.PRINTER_ID)
+        file_filaments = await bambuddy.get_file_filaments(file_id)
+        log.info("Fetched AMS slots: %s", ams_slots)
+        log.info("Fetched file filament requirements: %s", file_filaments)
+        if ams_slots and file_filaments:
+            mapping, err = build_ams_mapping(file_filaments, ams_slots)
+            if err:
+                log.warning("AMS mapping failed for %s: %s", filename, err)
+                await update(
+                    f"{err}\n\nLoad the required filament(s) and try again.",
+                    "❌ AMS Mismatch", discord.Color.red(),
+                )
+                return
+            ams_mapping = mapping or None
+    except Exception as e:
+        log.warning("Could not fetch AMS/filament info, proceeding without mapping: %s", e)
+
     await update(f"Adding `{filename}` to print queue…")
 
-    # 2 — Snapshot printer state for the success embed
+    # 3 — Snapshot printer state for the success embed
     try:
         printer_status = await bambuddy.get_printer_status(config.PRINTER_ID)
         state = printer_status.get("state", "unknown")
     except Exception:
         state = "unknown"
 
-    # 3 — Add to queue
+    # 4 — Add to queue
     try:
-        await bambuddy.add_to_queue(config.PRINTER_ID, file_id, filename)
+        await bambuddy.add_to_queue(config.PRINTER_ID, file_id, filename, ams_mapping=ams_mapping)
         log.info("Queued %s for printer %s", filename, config.PRINTER_ID)
     except aiohttp.ClientResponseError as e:
         log.exception("Queue failed: %s", e)
@@ -90,7 +112,7 @@ async def run(
         await update(f"Queue error:\n```{e}```", "❌ Queue Failed", discord.Color.red())
         return
 
-    # 4 — Get queue position
+    # 5 — Get queue position
     try:
         queue = await bambuddy.get_queue(config.PRINTER_ID)
         position = next(
@@ -100,7 +122,7 @@ async def run(
     except Exception:
         position = None
 
-    # 5 — Success embed
+    # 6 — Success embed
     embed = discord.Embed(title="✅ Print Job Queued!", color=discord.Color.green())
     embed.add_field(name="File",           value=f"`{filename}`",        inline=False)
     embed.add_field(name="Folder",         value=f"`{folder_name}`",     inline=False)
