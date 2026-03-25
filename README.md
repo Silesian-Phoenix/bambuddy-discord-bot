@@ -1,26 +1,25 @@
 # 🖨️ Bambuddy Discord Bot
 
-A Discord bot that monitors a **Forum channel** for `.gcode.3mf` uploads and automatically queues them for printing via the [Bambuddy](https://wiki.bambuddy.cool/) REST API.
+A Discord bot that integrates a **Forum channel** with [Bambuddy](https://wiki.bambuddy.cool/) to manage a 3D print queue. Users submit `.gcode.3mf` files via a `!print` command. Superusers are queued immediately; everyone else requires approval from a designated approver. The bot sends notifications when prints start and finish.
 
 ---
 
 ## How It Works
 
-1. A user creates a new **Forum post** (or replies in an existing thread) with a `.gcode.3mf` file attached.
-2. The bot downloads the file, uploads it to your Bambuddy instance, and adds it to the print queue.
-3. The bot replies in the thread with a status embed showing queue position and printer state.
+1. A user runs `!print` inside a forum thread with a `.gcode.3mf` file attached.
+2. **Superusers** → file is immediately uploaded to Bambuddy and added to the queue.
+3. **Everyone else** → bot posts an approval request pinging the configured approver, who reacts ✅ to approve or ❌ to deny.
+4. On approval: bot downloads the file, uploads it to Bambuddy (into a folder named after the forum thread), and queues it.
+5. The bot pings the submitter when their print **starts** and when it **finishes**.
 
 ---
 
 ## Prerequisites
 
-- **Python 3.12+** (or Docker)
-- A **Discord bot** with the following permissions:
-  - `Read Messages / View Channels`
-  - `Send Messages`
-  - `Read Message History`
-  - `Attach Files`
-  - **Gateway Intents:** `Message Content`, `Guilds`
+- **Python 3.12+**
+- A **Discord bot** with the following settings:
+  - Permissions: `View Channels`, `Send Messages`, `Read Message History`, `Add Reactions`
+  - **Privileged Gateway Intents:** `Message Content`, `Server Members`
 - A running **[Bambuddy](https://github.com/maziggy/bambuddy)** instance with at least one printer configured
 - A Bambuddy **API key** (Settings → API Keys & Webhooks)
 
@@ -32,12 +31,12 @@ A Discord bot that monitors a **Forum channel** for `.gcode.3mf` uploads and aut
 2. Navigate to **Bot** and click **Add Bot**.
 3. Under **Privileged Gateway Intents**, enable:
    - **Message Content Intent**
-   - **Server Members Intent** (needed for role checks)
+   - **Server Members Intent**
 4. Under **OAuth2 → URL Generator**, select:
-   - Scopes: `bot`, `applications.commands`
-   - Bot Permissions: `View Channels`, `Send Messages`, `Read Message History`
+   - Scopes: `bot`
+   - Bot Permissions: `View Channels`, `Send Messages`, `Read Message History`, `Add Reactions`
 5. Use the generated URL to invite the bot to your server.
-6. Copy your bot **Token** — you'll need it for `.env`.
+6. Copy your bot **Token** for `.env`.
 
 ---
 
@@ -51,25 +50,22 @@ pip install -r requirements.txt
 
 cp .env.example .env
 # Edit .env with your values
-nano .env   # or open in any text editor
 
 python bot.py
 ```
 
 ### Running in the background (Linux/macOS)
 
-Using `screen` (simplest):
+Using `screen`:
 ```bash
 screen -S bambuddy-bot
 python bot.py
-# Detach with Ctrl+A then D
-# Reattach with: screen -r bambuddy-bot
+# Detach: Ctrl+A then D  |  Reattach: screen -r bambuddy-bot
 ```
 
 Using `nohup`:
 ```bash
 nohup python bot.py > bot.log 2>&1 &
-echo "PID: $!"   # save this to kill it later
 ```
 
 ### Auto-start on boot (Linux systemd)
@@ -91,79 +87,112 @@ EnvironmentFile=/path/to/bambuddy-discord-bot/.env
 WantedBy=multi-user.target
 ```
 
-Then enable and start it:
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl enable bambuddy-bot
 sudo systemctl start bambuddy-bot
-sudo journalctl -u bambuddy-bot -f   # view logs
+sudo journalctl -u bambuddy-bot -f
 ```
 
 ### Windows
 
-Run directly:
-```bat
-python bot.py
-```
-
-Or set it up as a Task Scheduler task pointing to `python bot.py` in the project folder.
+Run directly or set up a Task Scheduler task pointing to `python bot.py`.
 
 ---
 
 ## Configuration (`.env`)
 
-| Variable | Required | Description |
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `DISCORD_TOKEN` | ✅ | — | Your Discord bot token |
+| `FORUM_CHANNEL_ID` | ✅ | — | ID of the Forum channel to watch |
+| `BAMBUDDY_URL` | ✅ | — | Base URL of your Bambuddy instance (e.g. `http://192.168.1.100:8080`) |
+| `BAMBUDDY_API_KEY` | ✅ | — | API key from Bambuddy Settings |
+| `PRINTER_ID` | ✅ | — | Bambuddy printer ID (use `!printers` to find it) |
+| `SUPERUSER_IDS` | ✅ | — | Comma-separated Discord user IDs that can print without approval |
+| `APPROVER_ID` | ✅ | — | Discord user ID of the person who approves/denies print requests |
+| `ALLOWED_ROLE_IDS` | ❌ | everyone | Comma-separated role IDs allowed to submit (blank = everyone) |
+| `MAX_FILE_SIZE_MB` | ❌ | `250` | Max accepted file size in MB |
+| `POLL_INTERVAL_SECONDS` | ❌ | `30` | How often (seconds) to poll Bambuddy for print start/finish events |
+
+**Finding IDs:** Enable Developer Mode in Discord (Settings → Advanced), then right-click any user/channel and choose **Copy ID**.
+
+---
+
+## Authorization
+
+The bot has three access tiers:
+
+| Tier | Who | Behaviour |
 |---|---|---|
-| `DISCORD_TOKEN` | ✅ | Your Discord bot token |
-| `FORUM_CHANNEL_ID` | ✅ | ID of the Forum channel to monitor |
-| `BAMBUDDY_URL` | ✅ | Base URL of your Bambuddy instance (e.g. `http://192.168.1.100:8080`) |
-| `BAMBUDDY_API_KEY` | ✅ | API key from Bambuddy Settings |
-| `PRINTER_ID` | ✅ | Bambuddy printer ID (use `!printers` to find it) |
-| `ALLOWED_ROLE_IDS` | ❌ | Comma-separated role IDs allowed to submit (blank = everyone) |
-| `MAX_FILE_SIZE_MB` | ❌ | Max file size in MB (default: 250) |
-
-**Finding your `FORUM_CHANNEL_ID`:** Enable Developer Mode in Discord (Settings → Advanced), then right-click the Forum channel and choose **Copy Channel ID**.
-
-**Finding your `PRINTER_ID`:** After starting the bot, run `!printers` in any channel it can see, or check your Bambuddy dashboard URL when viewing a printer.
+| **Blocked** | Anyone without a role in `ALLOWED_ROLE_IDS` (if set) | `!print` is rejected |
+| **Regular user** | Everyone else | `!print` triggers an approval request |
+| **Superuser** | User ID in `SUPERUSER_IDS` | `!print` queues immediately |
+| **Approver** | User ID matching `APPROVER_ID` | Approves/denies requests; can also `!clearplate` and `!cancel` any job |
 
 ---
 
 ## Bot Commands
 
-All commands use the `!` prefix by default.
+All commands use the `!` prefix.
 
-| Command | Description |
-|---|---|
-| `!queue` | Show the current print queue |
-| `!status` | Show current printer state, progress, and time remaining |
-| `!printers` | List all printers configured in Bambuddy |
-| `!pingbuddy` | Check if Bambuddy is reachable |
+| Command | Who can use | Description |
+|---|---|---|
+| `!print` | All allowed users | Attach a `.gcode.3mf` to queue or request approval |
+| `!queue` | Everyone | Show the current print queue with submitter names |
+| `!cancel <pos>` | Owner of the job, superusers, approver | Cancel a queued job by its position number |
+| `!status` | Everyone | Show printer state, progress, layer, and time remaining |
+| `!printers` | Everyone | List all printers configured in Bambuddy |
+| `!clearplate` | Superusers, approver | Send the clear-plate command to the printer |
+| `!pingbuddy` | Everyone | Check if Bambuddy is reachable |
 
 ---
 
 ## Forum Channel Workflow
 
-1. Set up a **Forum** channel in your Discord server (Channel Type → Forum).
-2. Optionally add tags like `Pending`, `Printing`, `Done` for organization.
-3. Tell users to create a new post with their `.gcode.3mf` attached.
-4. The bot will automatically reply in the thread with the queue status.
+1. Create a **Forum** channel in your Discord server and set `FORUM_CHANNEL_ID` to its ID.
+2. Users open a thread describing their print, attach their `.gcode.3mf`, and send `!print`.
+3. The bot uploads the file into a Bambuddy folder named after the thread title.
+4. The submitter is pinged when their print starts and again when it finishes (or errors).
 
-> **Tip:** Users can attach multiple `.gcode.3mf` files — the bot processes the first one. For multiple files, post separate threads.
+---
+
+## File Structure
+
+```
+bot.py                  Entry point — logging, bot setup, load extensions
+config.py               All env vars and constants
+bambuddy_client.py      Async wrapper for the Bambuddy REST API
+job_registry.py         Persists active print jobs to jobs.json
+approval_registry.py    Persists pending approval requests to approvals.json
+print_job.py            Shared upload → queue → notify pipeline
+utils.py                Pure helpers (sanitize, format, download, auth checks)
+cogs/
+  submission.py         !print command (immediate or approval path)
+  approvals.py          Reaction handler for ✅/❌ approval messages
+  commands.py           !queue, !cancel, !status, !printers, !clearplate, !pingbuddy
+  monitor.py            Background poll loop — print start/finish notifications
+```
 
 ---
 
 ## Troubleshooting
 
-**Bot doesn't respond to file uploads**
-- Confirm `FORUM_CHANNEL_ID` matches the Forum channel (not a regular text channel).
+**`!print` does nothing / bot doesn't respond**
+- Confirm you're using the command inside a Forum thread, not a regular channel.
 - Make sure **Message Content Intent** is enabled on the bot in the Developer Portal.
-- Check that the bot has permission to view and send messages in the forum.
+
+**Approval request posted but reactions don't work**
+- Confirm `APPROVER_ID` matches the exact Discord user ID of the approver.
+- The bot must have `Add Reactions` permission in the forum.
 
 **Upload fails with HTTP 401**
-- Your `BAMBUDDY_API_KEY` is wrong or the key is disabled. Regenerate it in Bambuddy Settings.
+- `BAMBUDDY_API_KEY` is wrong or disabled. Regenerate it in Bambuddy Settings.
 
-**Upload fails with HTTP 404 on `/api/files`**
-- Some Bambuddy versions may expose a different upload endpoint. Check your Bambuddy version and the interactive API browser at `http://<your-bambuddy>/docs`.
+**Print start/finish notifications not firing**
+- Check bot logs for the `Polled printer status: state=..., current_print=...` line.
+- Bambuddy's printer state when printing is `running` (not `printing`).
+- Filename matching strips all extensions, so `myfile` matches `myfile.gcode.3mf`.
 
 **`PRINTER_ID` not found**
-- Run `!printers` in Discord, or check the Bambuddy web UI. The ID is shown in the dashboard URL when you click a printer.
+- Run `!printers` in Discord, or check the Bambuddy dashboard URL when viewing a printer.

@@ -1,8 +1,13 @@
 # Claude
 .claude/
+CLAUDE.md
 
 # Environment
 .env
+
+# Runtime state
+jobs.json
+approvals.json
 
 # Python
 __pycache__/
