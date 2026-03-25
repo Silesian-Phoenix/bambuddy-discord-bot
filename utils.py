@@ -55,40 +55,67 @@ async def download_attachment(attachment: discord.Attachment, dest: str) -> None
     await download_url(attachment.url, dest)
 
 
+def _color_distance(a: str, b: str) -> float:
+    """Euclidean RGB distance between two hex color strings. Returns inf if either is unparseable."""
+    def parse(c: str):
+        c = c.lstrip("#").upper()
+        if len(c) == 8:  # strip alpha channel
+            c = c[:6]
+        if len(c) == 6:
+            return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+        return None
+    ra, rb = parse(a), parse(b)
+    if ra is None or rb is None:
+        return float("inf")
+    return sum((x - y) ** 2 for x, y in zip(ra, rb)) ** 0.5
+
+
 def build_ams_mapping(
     required: list[dict],
     slots: list[dict],
-) -> tuple[list[int], str | None]:
-    """Match required filaments to AMS slots by material type (ignoring color).
+) -> tuple[list[int], list[dict], str | None]:
+    """Match required filaments to AMS slots by material type, picking the closest color.
 
-    Returns (mapping, None) on success, or ([], error_message) if any required
-    material type is not present in the AMS at all.
+    Returns (mapping, slot_info, None) on success, or ([], [], error_message) if any
+    required material type is not present in the AMS at all.
 
-    The returned mapping is a list of integers where position i is the AMS slot_idx
-    for the i-th filament (sorted by filament index), as expected by Bambuddy's queue API.
+    mapping    — list[int] of slot_idx values, one per filament (sorted by filament index)
+    slot_info  — list of dicts with keys: filament_index, required_type, required_color,
+                 actual_type, actual_color
     """
-    # Build a lookup: normalised material type → first matching slot_idx (int)
-    slot_by_type: dict[str, int] = {}
+    # Group slots by normalised material type
+    slots_by_type: dict[str, list[dict]] = {}
     for slot in slots:
         mat = (slot.get("type") or "").strip().lower()
-        if mat and mat not in slot_by_type:
-            slot_by_type[mat] = int(slot["slot_idx"])
+        if mat:
+            slots_by_type.setdefault(mat, []).append(slot)
 
     mapping: list[int] = []
+    slot_info: list[dict] = []
     missing: list[str] = []
 
     for filament in sorted(required, key=lambda f: f["index"]):
         mat = (filament.get("type") or "").strip().lower()
         if not mat:
-            # No material info — skip this slot (don't block the print)
             continue
-        if mat in slot_by_type:
-            mapping.append(slot_by_type[mat])
-        else:
+        if mat not in slots_by_type:
             missing.append(filament.get("type") or mat)
+            continue
+
+        req_color = filament.get("color") or ""
+        best = min(slots_by_type[mat], key=lambda s: _color_distance(req_color, s.get("color") or ""))
+
+        mapping.append(int(best["slot_idx"]))
+        slot_info.append({
+            "filament_index": filament["index"],
+            "required_type":  filament.get("type") or "",
+            "required_color": req_color,
+            "actual_type":    best.get("type") or "",
+            "actual_color":   best.get("color") or "",
+        })
 
     if missing:
         missing_str = ", ".join(f"`{m}`" for m in missing)
-        return [], f"Required material(s) not loaded in AMS: {missing_str}"
+        return [], [], f"Required material(s) not loaded in AMS: {missing_str}"
 
-    return mapping, None
+    return mapping, slot_info, None

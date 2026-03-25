@@ -69,13 +69,14 @@ async def run(
 
     # 2 — Build AMS mapping (fail only if required material type is absent)
     ams_mapping: list[int] | None = None
+    ams_slot_info: list[dict] = []
     try:
         ams_slots = await bambuddy.get_ams_filaments(config.PRINTER_ID)
         file_filaments = await bambuddy.get_file_filaments(file_id)
         log.info("Fetched AMS slots: %s", ams_slots)
         log.info("Fetched file filament requirements: %s", file_filaments)
         if ams_slots and file_filaments:
-            mapping, err = build_ams_mapping(file_filaments, ams_slots)
+            mapping, slot_info, err = build_ams_mapping(file_filaments, ams_slots)
             if err:
                 log.warning("AMS mapping failed for %s: %s", filename, err)
                 await update(
@@ -84,6 +85,7 @@ async def run(
                 )
                 return
             ams_mapping = mapping or None
+            ams_slot_info = slot_info
     except Exception as e:
         log.warning("Could not fetch AMS/filament info, proceeding without mapping: %s", e)
 
@@ -131,6 +133,13 @@ async def run(
     if position is not None:
         embed.add_field(name="Queue Position", value=format_queue_position(position), inline=True)
     embed.add_field(name="File Size", value=f"{size_mb:.2f} MB", inline=True)
+    if ams_slot_info:
+        lines = []
+        for s in ams_slot_info:
+            raw = (s["actual_color"] or "").lstrip("#").upper()
+            color = "#" + (raw[:6] if len(raw) >= 6 else raw or "?")
+            lines.append(f"· {s['actual_type']} `{color}`")
+        embed.add_field(name="Filaments (AMS)", value="\n".join(lines), inline=False)
     embed.set_footer(text=f"Bambuddy • {config.BAMBUDDY_URL}")
 
     await status_msg.edit(embed=embed)
