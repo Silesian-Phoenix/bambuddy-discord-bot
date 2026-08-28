@@ -12,6 +12,7 @@ import config
 from cards import job_card
 from utils import download_url, build_ams_mapping
 from printers import job_printer, select
+from color_names import color_description
 
 log = logging.getLogger("bambuddy-bot")
 
@@ -50,8 +51,8 @@ def mapping_details(required, slots):
         return value if len(value) == 6 and all(c in "0123456789ABCDEF" for c in value) else None
     changed = any(rgb(i["required_color"]) is None or
         rgb(i["required_color"]) != rgb(i["actual_color"]) for i in info)
-    lines = [f"Slot {slot + 1}: {item['actual_type']} #{rgb(item['actual_color']) or '?'}"
-        f" (plik: #{rgb(item['required_color']) or '?'})" for slot, item in zip(mapping, info)]
+    lines = [f"Slot {slot + 1}: {item['actual_type']} — {color_description(item['actual_color'])}"
+        f"\nPlik: {color_description(item['required_color'])}" for slot, item in zip(mapping, info)]
     fingerprint = hashlib.sha256(json.dumps([mapping, info], sort_keys=True).encode()).hexdigest()
     return mapping, "\n".join(lines), changed, fingerprint
 

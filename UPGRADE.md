@@ -40,6 +40,11 @@ Command replies are private for slash invocations; the shared job card remains p
 
 ## Behavior
 
+- AMS colors are shown as approximate Polish RGB-derived names, with HEX retained
+  for precision (e.g. `czarny (#000000)`). The actual AMS color is shown first,
+  followed by the requested file color. Color names do not affect matching,
+  material checks, or confirmation fingerprints. `/status` and `!status` have
+  direct command-execution regression tests.
 - One persisted card per submission; approve/reject buttons survive restarts.
   Existing ✅/❌ reactions still work on pending requests.
 - Rejection asks for a reason. Retry keeps the same card and uploaded library file.
@@ -72,7 +77,7 @@ Command replies are private for slash invocations; the shared job card remains p
 
 ## Verification
 
-Run `python -m unittest -v test_bot test_printers` with requirements installed. Tests mock all
+Run `python -m unittest -v test_bot test_printers test_status_colors` with requirements installed. Tests mock all
 external calls and use temporary state files; never run `bot.py` as a test with
 the production token. Only one service instance may use these JSON registries.
 

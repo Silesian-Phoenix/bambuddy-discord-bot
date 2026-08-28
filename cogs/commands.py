@@ -149,10 +149,10 @@ class CommandsCog(commands.Cog):
         embed.add_field(name="Stan", value=labels.get(state, safe(state)))
         if status.get("current_print"):
             embed.add_field(name="Plik", value=safe(status["current_print"], 250), inline=False)
-        for field, label in (("progress", "Postęp"), ("layer_num", "Warstwa")):
+        for field, field_label in (("progress", "Postęp"), ("layer_num", "Warstwa")):
             if status.get(field) is not None:
                 value = f"{status[field]}%" if field == "progress" else f"{status[field]} / {status.get('total_layers', '?')}"
-                embed.add_field(name=label, value=value)
+                embed.add_field(name=field_label, value=value)
         if status.get("remaining_time") is not None:
             embed.add_field(name="Pozostało około", value=duration(status["remaining_time"]))
         await ctx.send(embed=embed)

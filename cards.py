@@ -1,5 +1,6 @@
 """Polish bounded embeds, without internal URLs or raw exceptions."""
 import discord
+from color_names import humanize_ams_text
 
 STATES = {
     "pending": ("🟡 Czeka na zatwierdzenie", 0xF0B232),
@@ -51,7 +52,7 @@ def job_card(job, state=None, detail=None, telemetry=None):
     if job.get("filament_used_grams") is not None:
         embed.add_field(name="Szacowane zużycie", value=f"{job['filament_used_grams']:.1f} g")
     if job.get("ams_text"):
-        embed.add_field(name="Przypisanie AMS", value=safe(job["ams_text"], 1000), inline=False)
+        embed.add_field(name="Przypisanie AMS", value=safe(humanize_ams_text(job["ams_text"]), 1000), inline=False)
     if job.get("approved_by"):
         embed.add_field(name="Decyzja opiekuna", value=f"<@{int(job['approved_by'])}>")
     if telemetry and state in ("printing", "paused"):
