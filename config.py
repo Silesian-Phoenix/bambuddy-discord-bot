@@ -24,7 +24,13 @@ SUPERUSER_IDS: set[int] = (
 )
 
 # Single Discord user ID that reacts ✅/❌ to approve or deny pending requests
-APPROVER_ID: int = int(os.getenv("APPROVER_ID", "0"))
+APPROVER_ID = int(os.getenv("APPROVER_ID", "0"))
+
+APPROVER_ROLE_IDS = [
+    int(x.strip())
+    for x in os.getenv("APPROVER_ROLE_IDS", "").split(",")
+    if x.strip()
+]
 
 MAX_FILE_SIZE_MB      = float(os.getenv("MAX_FILE_SIZE_MB", "250"))
 POLL_INTERVAL_SECONDS = int(os.getenv("POLL_INTERVAL_SECONDS", "30"))

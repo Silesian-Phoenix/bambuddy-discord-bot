@@ -43,8 +43,8 @@ class ApprovalsCog(commands.Cog):
         if request is None:
             return  # not an approval-request message
 
-        # Only the configured approver may act
-        if payload.user_id != config.APPROVER_ID:
+        # Only members with one of the configured approver roles may act
+        if not await self._user_has_approver_role(payload):
             return
 
         emoji = str(payload.emoji)
@@ -177,6 +177,37 @@ class ApprovalsCog(commands.Cog):
             except Exception:
                 pass
         return user
+
+
+    async def _user_has_approver_role(self, payload: discord.RawReactionActionEvent) -> bool:
+        if not config.APPROVER_ROLE_IDS:
+            log.warning("No APPROVER_ROLE_IDS configured; approval reactions are ignored")
+            return False
+
+        if payload.guild_id is None:
+            return False
+
+        guild = self.bot.get_guild(payload.guild_id)
+        if guild is None:
+            try:
+                guild = await self.bot.fetch_guild(payload.guild_id)
+            except Exception as e:
+                log.warning("Could not fetch guild %s: %s", payload.guild_id, e)
+                return False
+
+        member = payload.member
+
+        if member is None:
+            try:
+                member = await guild.fetch_member(payload.user_id)
+            except Exception as e:
+                log.warning("Could not fetch member %s from guild %s: %s", payload.user_id, payload.guild_id, e)
+                return False
+
+        member_role_ids = {role.id for role in member.roles}
+        approver_role_ids = set(config.APPROVER_ROLE_IDS)
+
+        return bool(member_role_ids & approver_role_ids)
 
 
 async def setup(bot: commands.Bot) -> None:

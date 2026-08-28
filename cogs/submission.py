@@ -150,18 +150,21 @@ class SubmissionCog(commands.Cog):
         size_mb: float,
         folder_name: str,
     ) -> None:
-        if not config.APPROVER_ID:
+        if not config.APPROVER_ROLE_IDS:
             await ctx.send(embed=discord.Embed(
                 title="❌ Approval Not Configured",
                 description=(
-                    "Print approval is required but `APPROVER_ID` is not set. "
+                    "Print approval is required but `APPROVER_ROLE_IDS` is not set. "
                     "Ask an admin to configure it."
                 ),
                 color=discord.Color.red(),
             ))
             return
 
-        approver_mention = f"<@{config.APPROVER_ID}>"
+        approver_mention = " ".join(
+            f"<@&{role_id}>"
+            for role_id in config.APPROVER_ROLE_IDS
+        )
         embed = discord.Embed(
             title="🔐 Print Approval Required",
             color=discord.Color.orange(),
@@ -171,7 +174,7 @@ class SubmissionCog(commands.Cog):
         embed.add_field(name="Requested by", value=ctx.author.mention,  inline=True)
         embed.set_footer(text=f"React {_APPROVE_EMOJI} to approve or {_DENY_EMOJI} to deny.")
 
-        request_msg = await ctx.send(content=approver_mention, embed=embed)
+        request_msg = await ctx.send(content=approver_mention, embed=embed, allowed_mentions=discord.AllowedMentions(roles=True),)
         await request_msg.add_reaction(_APPROVE_EMOJI)
         await request_msg.add_reaction(_DENY_EMOJI)
 
