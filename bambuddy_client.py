@@ -101,6 +101,10 @@ class BambuddyClient:
         payload: dict = {
             "printer_id": printer_id,
             "library_file_id": file_id,
+            # Match the UI's Queue mode: append, not ASAP priority insertion.
+            "insert_at_top": False,
+            "scheduled_time": None,
+            "manual_start": False,
         }
         if ams_mapping is not None:
             payload["ams_mapping"] = ams_mapping

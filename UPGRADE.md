@@ -40,6 +40,25 @@ Command replies are private for slash invocations; the shared job card remains p
 
 ## Behavior
 
+- New library uploads carry a `[Discord] ` filename prefix, visible in Bambuddy's
+  queue as well as the shared `Discord` folder. The original filename remains on
+  Discord cards. Existing library files are not renamed. This is a source label,
+  not a forged `created_by_username`: native attribution requires a Bambuddy user
+  associated with the API credentials and is not a queue-create payload field.
+- Submissions explicitly set `insert_at_top=false`, `scheduled_time=null`, and
+  `manual_start=false`: the UI's Queue behavior (append to the back), not ASAP
+  priority insertion. Normal automatic scheduling remains enabled; no forced
+  start or plate clearing. The UI may still label the unscheduled time as ASAP.
+- `/kolejka` includes the estimated finish of the current print plus all pending
+  jobs, accounting for future scheduled start times in the returned queue order.
+  Times use Discord's local-time rendering. Estimates exclude cooling/plate
+  handling and operator delays. Missing durations prevent an exact ETA; paused,
+  staged, conditional or dynamically assigned jobs show work duration only.
+- Cancellation cards and notifications show job ID, filename, printer and API
+  completion timestamp. API `started_at` distinguishes pending cancellation from
+  an already started job; missing legacy history is labelled unknown. The API
+  does not identify the cancellation actor, so no claim of a particular person
+  or exclusive WWW-versus-API origin is made. Old terminal messages are not resent.
 - New uploads always enter the single root library folder `Discord` (created on
   first upload if absent). Names of Discord threads and printers no longer choose
   folders. Old pending requests without an uploaded file use the same inbox.
@@ -94,7 +113,7 @@ Command replies are private for slash invocations; the shared job card remains p
 
 ## Verification
 
-Run `python -m unittest -v test_bot test_printers test_status_colors test_queue test_actions_uploads` with requirements installed. Tests mock all
+Run `python -m unittest -v test_bot test_printers test_status_colors test_queue test_actions_uploads test_queue_details` with requirements installed. Tests mock all
 external calls and use temporary state files; never run `bot.py` as a test with
 the production token. Only one service instance may use these JSON registries.
 

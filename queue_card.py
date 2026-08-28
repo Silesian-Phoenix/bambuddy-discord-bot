@@ -1,7 +1,9 @@
 """Read-only queue presentation; live telemetry is separate from pending positions."""
 import math
+import time
 
 from cards import safe, duration
+from job_details import timestamp
 
 
 def number(value):
@@ -47,3 +49,52 @@ def current_activity(status):
     if state in ("failed", "error"):
         return f"{heading}\n⚠️ Drukarka zgłasza błąd. Sprawdź jej stan w Bambuddy."
     return f"{heading}\n⚠️ Nie można potwierdzić bieżącego wydruku (stan: {safe(state or 'nieznany', 60)})."
+
+
+def queue_estimate(status, queue, *, now=None):
+    """Earliest finish of all known jobs, never a promise of a physically empty bed."""
+    heading = "**Szacowane zakończenie kolejki**"
+    if not isinstance(queue, list) or not isinstance(status, dict):
+        return f"{heading}\nBrak pełnych danych do wyliczenia."
+    state = str(status.get("state", "")).lower()
+    idle = state in ("idle", "finish", "finished", "completed")
+    active = state in ("running", "printing", "pause", "paused")
+    if status.get("connected") is False or not (idle or active):
+        return f"{heading}\nNie można oszacować — brak wiarygodnego stanu drukarki."
+    remaining = number(status.get("remaining_time")) if active else 0
+    durations = [number(item.get("print_time_seconds")) for item in queue]
+    missing = sum(v is None or v == 0 for v in durations)
+    if remaining is None or missing:
+        reason = "Brak czasu pozostałego bieżącego wydruku." if remaining is None else f"Brak czasu druku dla {missing} oczekujących zadań."
+        return f"{heading}\n{reason} Nie podaję niepełnego szacunku jako godziny końca."
+    if idle and not queue:
+        suffix = " Płyta nadal wymaga opróżnienia przez operatora." if status.get("awaiting_plate_clear") else " Nie potwierdza to fizycznie pustej płyty."
+        return f"{heading}\nBrak aktywnego wydruku i oczekujących zadań." + suffix
+    total_seconds = remaining * 60 + sum(durations)
+    if not math.isfinite(total_seconds):
+        return f"{heading}\nNieprawidłowe dane czasu — nie można wyliczyć godziny końca."
+    total = duration(math.ceil(total_seconds / 60))
+    blockers = []
+    if state in ("pause", "paused"):
+        blockers.append("wznowienia wydruku")
+    if any(item.get("manual_start") for item in queue):
+        blockers.append("ręcznego startu zadania")
+    if any(item.get("waiting_reason") or item.get("require_previous_success") for item in queue):
+        blockers.append("spełnienia warunków kolejki")
+    if any("printer_id" in item and item["printer_id"] is None for item in queue):
+        blockers.append("przydziału zadań do drukarki")
+    if blockers:
+        return f"{heading}\nSam druk: około **{total}**. Godzina końca zależy od " + ", ".join(blockers) + "."
+    now = time.time() if now is None else now
+    end = now + remaining * 60
+    for item, seconds in zip(queue, durations):
+        if item.get("scheduled_time"):
+            scheduled = timestamp(item["scheduled_time"])
+            if scheduled is None:
+                return f"{heading}\nSam druk: około **{total}**. Nie można odczytać terminu startu zadania."
+            end = max(end, scheduled)
+        end += seconds
+    wait = duration(math.ceil((end - now) / 60))
+    return (f"{heading}\nNajwcześniej około **<t:{math.ceil(end)}:F>** (za {wait}).\n"
+            "Bieżący wydruk + wszystkie oczekujące, przy obecnej kolejności. "
+            "Bez czasu chłodzenia, opróżniania płyt i innych przerw operatora.")

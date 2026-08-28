@@ -1,6 +1,7 @@
 """Polish bounded embeds, without internal URLs or raw exceptions."""
 import discord
 from color_names import humanize_ams_text
+from job_details import cancellation_detail, timestamp
 
 STATES = {
     "pending": ("🟡 Czeka na zatwierdzenie", 0xF0B232),
@@ -15,7 +16,7 @@ STATES = {
     "unknown": ("⚠️ Oczekiwanie na potwierdzenie stanu", 0xF0B232),
     "completed": ("✅ Druk zakończony", 0x248046),
     "failed": ("❌ Błąd wydruku", 0xDA373C),
-    "cancelled": ("⚪ Wydruk anulowany", 0x747F8D),
+    "cancelled": ("⚪ Zadanie anulowane", 0x747F8D),
     "skipped": ("⚪ Wydruk pominięty", 0x747F8D),
     "rejected": ("❌ Zgłoszenie odrzucone", 0xDA373C),
 }
@@ -63,6 +64,11 @@ def job_card(job, state=None, detail=None, telemetry=None):
             embed.add_field(name="Pozostało około", value=duration(telemetry["remaining_time"]))
     if state == "completed":
         embed.add_field(name="Odbiór", value="Poczekaj na ostygnięcie płyty. Jej opróżnienie potwierdza operator.", inline=False)
+    if state == "cancelled":
+        embed.add_field(name="Szczegóły anulowania", value=cancellation_detail(job), inline=False)
+        cancelled_at = timestamp(job.get("queue_completed_at"))
+        if cancelled_at is not None:
+            embed.add_field(name="Czas zmiany w Bambuddy", value=f"<t:{cancelled_at}:F>", inline=False)
     embed.set_footer(text=f"BambuBuddy • zgłoszenie {job.get('message_id', 'archiwalne')}" +
         (f" • kolejka #{job['queue_id']}" if job.get("queue_id") else ""))
     return embed

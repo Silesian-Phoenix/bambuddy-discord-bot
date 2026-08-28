@@ -13,6 +13,7 @@ from cards import job_card
 from utils import download_url, build_ams_mapping
 from printers import job_printer, select
 from color_names import color_description
+from job_details import discord_upload_name
 
 log = logging.getLogger("bambuddy-bot")
 
@@ -125,11 +126,13 @@ async def run(bambuddy, request, thread, message, confirm_filament=False):
                 # Also applies to old pending requests that have not uploaded yet.
                 # Existing file_id values are reused; no old files are moved.
                 folder = await bambuddy.get_or_create_folder(config.UPLOAD_FOLDER_NAME)
-                uploaded = await bambuddy.upload_file(path, request["filename"], folder_id=folder)
+                library_filename = discord_upload_name(request["filename"])
+                uploaded = await bambuddy.upload_file(path, library_filename, folder_id=folder)
                 fid = uploaded.get("id") or uploaded.get("file_id")
                 if fid is None:
                     raise ValueError("Upload response missing ID")
-                remember(request, file_id=str(fid), folder_name=config.UPLOAD_FOLDER_NAME)
+                remember(request, file_id=str(fid), folder_name=config.UPLOAD_FOLDER_NAME,
+                         library_filename=library_filename, source="discord")
         except Exception as exc:
             log.warning("Download/upload failed for card %s: %s", request["message_id"], type(exc).__name__)
             await fail(message, request, "Nie udało się pobrać lub przesłać pliku. Możesz ponowić; jeżeli usunięto załącznik, zgłoś plik ponownie.")

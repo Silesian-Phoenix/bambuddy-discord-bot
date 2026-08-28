@@ -152,7 +152,7 @@ All commands use the `!` prefix.
 
 1. Create a **Forum** channel in your Discord server and set `FORUM_CHANNEL_ID` to its ID.
 2. Users open a thread describing their print, attach their `.gcode.3mf`, and send `!print`.
-3. The bot uploads every new file into the same root `Discord` folder in Bambuddy. Move files manually later if needed.
+3. The bot uploads every new file into the same root `Discord` folder in Bambuddy, with a `[Discord] ` filename prefix visible in the queue. Move files manually later if needed. Queue submissions append at the back; they do not receive ASAP priority.
 4. The submitter is pinged when their print starts and again when it finishes (or errors).
 
 ---

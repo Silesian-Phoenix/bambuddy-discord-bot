@@ -6,7 +6,8 @@ from discord.ext import commands, tasks
 import config
 import job_registry
 import maintenance
-from cards import job_card
+from cards import job_card, safe
+from job_details import cancellation_detail, timestamp
 from printers import job_printer
 
 log = logging.getLogger("bambuddy-bot")
@@ -96,6 +97,9 @@ class MonitorCog(commands.Cog):
                 except Exception:
                     item, state = {}, "unknown"
                 job["position"] = positions.get(str(job["queue_id"]))
+                for field in ("started_at", "completed_at"):
+                    if field in item:
+                        job[f"queue_{field}"] = item[field]
                 for field in ("printer_name", "print_time_seconds", "filament_used_grams"):
                     if item.get(field) is not None:
                         job[field] = item[field]
@@ -133,6 +137,14 @@ class MonitorCog(commands.Cog):
         if state in TERMINAL and not job.get("notified_finish"):
             text = {"completed": "wydruk zakończony", "failed": "wystąpił błąd wydruku",
                 "cancelled": "wydruk anulowany", "skipped": "wydruk pominięty"}[state]
+            if state == "cancelled":
+                text = (f"**zadanie #{safe(job.get('queue_id', '?'), 30)} anulowane**\n"
+                        f"Plik: **{safe(job.get('filename', 'Wydruk'), 200)}**\n"
+                        f"Drukarka: **{safe(job.get('printer_name') or job_printer(job), 100)}**\n"
+                        f"{cancellation_detail(job)}")
+                cancelled_at = timestamp(job.get("queue_completed_at"))
+                if cancelled_at is not None:
+                    text += f"\nCzas zmiany: <t:{cancelled_at}:F>."
             await thread.send(f"<@{job['user_id']}> — {text}. {message.jump_url}",
                 allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=job["user_id"])]))
             job["notified_finish"] = True

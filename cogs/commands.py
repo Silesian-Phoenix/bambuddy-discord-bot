@@ -10,7 +10,7 @@ import maintenance
 from cards import safe, duration
 from permissions import can_approve, can_clear_plate
 from printers import printer_autocomplete, label
-from queue_card import current_activity
+from queue_card import current_activity, queue_estimate
 
 log = logging.getLogger("bambuddy-bot")
 
@@ -137,7 +137,7 @@ class CommandsCog(commands.Cog):
                 pending = "**Oczekujące**\n⚠️ Nie udało się odczytać kolejki. Spróbuj ponownie."
             else:
                 pending = f"**Oczekujące ({count})**\n" + ("\n".join(lines) or "Brak oczekujących zadań.")
-            description = (current_activity(status) + "\n\n" if offset == 0 else "") + pending
+            description = (current_activity(status) + "\n\n" + queue_estimate(status, queue) + "\n\n" if offset == 0 else "") + pending
             embed = discord.Embed(title=f"🖨️ {safe(label(printer),150)} · Kolejka",
                 description=description, color=0x5865F2)
             embed.set_footer(text=f"Stan z chwili wywołania • strona {offset // 10 + 1}/{pages} • /anuluj dotyczy tylko oczekujących")
