@@ -80,8 +80,20 @@ class ConfirmAction(discord.ui.View):
                     await self.cog.bambuddy.cancel_queue_item(self.item_id)
                     text = "Wysłano anulowanie zadania kolejki. Karta zaktualizuje się po potwierdzeniu przez Bambuddy."
             except Exception as exc:
-                log.warning("Confirmed action failed: %s", type(exc).__name__)
-                await interaction.followup.send("Nie potwierdzono wyniku. Sprawdź stan w Bambuddy przed kolejną próbą.", ephemeral=True)
+                http_status = exc.status if isinstance(exc, aiohttp.ClientResponseError) else None
+                log.warning("Confirmed action failed: action=%s printer=%s error=%s http=%s",
+                            self.action, self.printer_id, type(exc).__name__, http_status)
+                text = "Nie potwierdzono wyniku. Sprawdź stan w Bambuddy przed kolejną próbą."
+                if http_status == 403:
+                    scope = "can_control_printer (sterowanie drukarką)" if self.action == "plate" else "can_queue (zarządzanie kolejką)"
+                    text = (f"Bambuddy odmówiło dostępu (HTTP 403). Sprawdź uprawnienie klucza API: {scope}, "
+                            "uprawnienia jego właściciela i dostęp do wybranej drukarki. Bot nie ponawia operacji. "
+                            "Jeśli odmowa dotyczy odczytu stanu, sprawdź również can_read_status.")
+                elif http_status == 401:
+                    text = "Bambuddy odrzuciło uwierzytelnienie (HTTP 401). Sprawdź ważność klucza API bota. Bot nie ponawia operacji."
+                elif http_status is not None:
+                    text = f"API Bambuddy zwróciło HTTP {http_status}. " + text
+                await interaction.followup.send(text, ephemeral=True)
                 return
             # The API action succeeded. A Discord edit failure must never change
             # that result or invite another cancellation/physical plate command.

@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
 import discord
+import aiohttp
 import approval_registry as ar
 import job_registry as jr
 from bambuddy_client import BambuddyClient
@@ -95,6 +96,36 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
     async def test_simultaneous_clicks_only_cancel_once(self):
         await asyncio.gather(self.view.confirm.callback(self.interaction), self.view.confirm.callback(self.interaction))
         self.api.cancel_queue_item.assert_awaited_once()
+
+    async def test_plate_permission_denied_has_actionable_message_and_no_retry(self):
+        self.api.clear_plate.side_effect = aiohttp.ClientResponseError(None, (), status=403, message='secret')
+        view = ConfirmAction(NS(bambuddy=self.api),31,20,'plate',printer_id='3')
+        self.addCleanup(view.stop)
+        await view.confirm.callback(self.interaction)
+        text = self.interaction.followup.send.await_args.args[0]
+        self.assertIn('HTTP 403', text)
+        self.assertIn('can_control_printer', text)
+        self.assertNotIn('secret', text)
+        self.assertNotIn('Potwierdzono opróżnienie', text)
+        await view.confirm.callback(self.interaction)
+        self.api.clear_plate.assert_awaited_once()
+
+    async def test_expired_key_and_server_error_are_not_success(self):
+        for status in (401,500):
+            self.view.used=False
+            self.api.cancel_queue_item.side_effect = aiohttp.ClientResponseError(None, (), status=status, message='secret')
+            await self.view.confirm.callback(self.interaction)
+            text = self.interaction.followup.send.await_args.args[0]
+            self.assertIn(f'HTTP {status}',text)
+            self.assertNotIn('secret',text)
+            if status==500:self.assertIn('Nie potwierdzono',text)
+
+    async def test_running_plate_never_cleared(self):
+        self.api.get_printer_status.return_value=dict(connected=True,state='RUNNING')
+        view = ConfirmAction(NS(bambuddy=self.api),31,20,'plate',printer_id='3')
+        self.addCleanup(view.stop)
+        await view.confirm.callback(self.interaction)
+        self.api.clear_plate.assert_not_awaited()
 
 
 class FolderTests(unittest.IsolatedAsyncioTestCase):

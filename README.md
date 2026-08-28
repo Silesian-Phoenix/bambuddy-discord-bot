@@ -178,6 +178,25 @@ cogs/
 
 ## Troubleshooting
 
+**API access and `/plyta`**
+
+The bot already uses Bambuddy's REST API with `X-API-Key`. Plate-clear needs
+`can_control_printer`, status needs `can_read_status`, and queue writes need
+`can_queue`. Also check the key owner's permissions and printer restrictions.
+HTTP 401/403 now report authentication/permission errors without printing secrets;
+timeouts and other uncertain results are never automatically retried. Do not test
+plate-clear on a running printer: acknowledgement may release the next queued job.
+
+Notification-provider configuration is an administrative operation unavailable to
+API keys in current Bambuddy. The task-scoped cutover helper supports `--login` for
+a one-time user session with notification read/create/update permissions. It asks
+for the password in a terminal, keeps credentials in memory only, and attempts
+logout on exit. It does not install an admin session in the bot, change `.env`, or
+grant permissions. HTTP LAN transport is not encrypted; use only a trusted network
+or configure HTTPS first. The helper refuses accounts requiring 2FA (use the web
+panel instead; do not disable 2FA). The old provider stays active until a delivered
+test has been explicitly confirmed.
+
 **`!print` does nothing / bot doesn't respond**
 - Confirm you're using the command inside a Forum thread, not a regular channel.
 - Make sure **Message Content Intent** is enabled on the bot in the Developer Portal.
