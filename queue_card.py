@@ -30,6 +30,8 @@ def current_activity(status):
         filename = next((status.get(key) for key in ("current_print", "subtask_name", "gcode_file")
                          if isinstance(status.get(key), str) and status[key].strip()), "Nazwa pliku niedostępna")
         lines = [heading, safe(filename, 250)]
+        if "system_username" in status:
+            lines.append("Użytkownik Bambuddy: " + safe(status["system_username"] or "autor nieznany", 80))
         progress = number(status.get("progress"))
         remaining = number(status.get("remaining_time"))
         details = []

@@ -40,6 +40,34 @@ Command replies are private for slash invocations; the shared job card remains p
 
 ## Behavior
 
+- Optional notification relay: Bambuddy detects events (including prints started
+  outside Discord), while this bot renders and sends the messages on the existing
+  notification channel. This is a delivery replacement, not a second reimplementation
+  of Bambuddy's printer/AMS/billing alarm detector. All original event flags, printer
+  filters, quiet hours and digest settings are preserved by the cutover script.
+  Bot submission cards and submitter replies remain in their original threads;
+  the channel receives the general event announcements previously sent by webhook.
+- The relay is disabled until a private `~/.config/bambuddy-discord-bot/notifications.json`
+  exists (mode 0600). The task installer binds only `192.168.1.85:18085`, accepting
+  the Bambuddy host `192.168.1.80` and local checks `192.168.1.85`, both with a separate
+  bearer token. It does not change `.env`, firewalls, Docker or printer settings.
+  HTTP stays inside the trusted LAN, like the existing Bambuddy API connection;
+  do not expose this port publicly. Access logs are disabled to avoid leaking tokens.
+- Incoming events are stored atomically in ignored `notification_outbox.json` before
+  HTTP 202 acknowledgement. Retries of the same payload are deduplicated for seven
+  days. Discord outages retain pending events and retry. Interrupted sends are
+  reconciled against the last 100 bot-channel messages by a stable footer ID.
+  This is not a strict exactly-once guarantee: very late retries or a message moving
+  outside that history window can duplicate. It is also not an independent history
+  backfill: events not delivered by Bambuddy during a receiver outage remain subject
+  to Bambuddy's own delivery policy. Failed delivery is visible in its provider logs.
+  The outbox is bounded; when full or unwritable, the receiver returns 503 rather
+  than acknowledging and losing an event. Accepted snapshots are size-limited and
+  attached directly; arbitrary image URLs are never fetched. Password/account events
+  are refused and unneeded payload keys are discarded.
+- `/kolejka` distinguishes bot submissions from `spoza bota · Bambuddy: <username>`.
+  The active print also shows the user returned by `current-print-user`; missing
+  identities remain unknown instead of mapping a system nickname to a Discord ping.
 - New library uploads carry a `[Discord] ` filename prefix, visible in Bambuddy's
   queue as well as the shared `Discord` folder. The original filename remains on
   Discord cards. Existing library files are not renamed. This is a source label,
@@ -113,11 +141,23 @@ Command replies are private for slash invocations; the shared job card remains p
 
 ## Verification
 
-Run `python -m unittest -v test_bot test_printers test_status_colors test_queue test_actions_uploads test_queue_details` with requirements installed. Tests mock all
+Run `python -m unittest -v test_bot test_printers test_status_colors test_queue test_actions_uploads test_queue_details test_notifications` with requirements installed. Tests mock all
 external calls and use temporary state files; never run `bot.py` as a test with
 the production token. Only one service instance may use these JSON registries.
 
 ## Deployment
+
+The notification upgrade is two-stage: deploy the receiver first, then run the
+task-specific `bot-notifications-switch.py` with the production venv as `silesian`.
+It creates a disabled generic webhook copying the old Discord provider's choices,
+sends a real test from Bambuddy, checks durable bot delivery, and asks the operator
+to confirm seeing the test. Only then does it enable the replacement and disable
+the old provider (without deleting its configuration). Unknown enabled alarm types
+block cutover. Failure before confirmation leaves the old provider active; failures
+during activation restore the old provider before disabling the replacement.
+Roll back routing by enabling the original Discord provider first, then disabling
+`Discord via bot`. Do not run old code-only rollback after cutover without restoring
+the notification route. No historical alerts are replayed just because the relay starts.
 
 The task-specific `deploy.py` outside the repository performs a clean-worktree
 check, verifies the pinned target commit, checks that no print is running and

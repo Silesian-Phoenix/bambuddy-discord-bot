@@ -121,6 +121,13 @@ class CommandsCog(commands.Cog):
         if isinstance(status, Exception):
             log.warning("Queue telemetry unavailable: %s", type(status).__name__)
             status = None
+        if isinstance(status, dict) and str(status.get("state", "")).lower() in ("running", "printing", "pause", "paused"):
+            status = dict(status)
+            try:
+                user = await self.bambuddy.get_current_print_user(printer_id)
+                status["system_username"] = user.get("username")
+            except Exception:
+                status["system_username"] = None  # Do not lose the queue if user lookup fails.
         if isinstance(queue, Exception) or not isinstance(queue, list):
             log.warning("Queue list unavailable: %s", type(queue).__name__)
             queue = None
@@ -130,7 +137,8 @@ class CommandsCog(commands.Cog):
             lines = []
             for index, item in enumerate((queue or [])[offset:offset+10], offset+1):
                 job = job_registry.get_for_queue_item(item)
-                who = f"<@{job['user_id']}>" if job else "spoza bota"
+                who = (f"bot Discord · <@{job['user_id']}>" if job else
+                       f"spoza bota · Bambuddy: {safe(item.get('created_by_username') or 'autor nieznany', 60)}")
                 name = safe(item.get("library_file_name") or item.get("archive_name") or "Wydruk", 130)
                 lines.append(f"**{index}.** {name} — {who} · ID {item['id']}")
             if queue is None:

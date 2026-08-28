@@ -8,6 +8,8 @@ CLAUDE.md
 # Runtime state
 jobs.json
 approvals.json
+notification_outbox.json
+notification_outbox.json.*.tmp
 
 # Python
 __pycache__/

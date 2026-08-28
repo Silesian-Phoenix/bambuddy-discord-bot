@@ -35,6 +35,12 @@ class BambuddyClient:
                 resp.raise_for_status()
                 return await resp.json()
 
+    async def get_current_print_user(self, printer_id: str) -> dict:
+        async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=5)) as session:
+            async with session.get(self._url(f"/printers/{printer_id}/current-print-user")) as resp:
+                resp.raise_for_status()
+                return await resp.json()
+
     async def create_folder(self, name: str) -> dict:
         async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as session:
             async with session.post(self._url("/library/folders/"), json={"name": name}) as resp:
