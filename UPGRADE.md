@@ -2,7 +2,9 @@
 
 ## Slash commands and explicit printer selection
 
-Commands appear under `/` in the server owning the configured forum:
+Commands appear under `/` in the server owning the configured print channel.
+The legacy `FORUM_CHANNEL_ID` variable accepts either a forum channel or a
+regular server text channel with threads. No configuration change is needed.
 
 - `/drukuj drukarka:<name/model from autocomplete> plik:<.gcode.3mf>`
 - `/status drukarka:...`, `/kolejka drukarka:...`, `/drukarki`

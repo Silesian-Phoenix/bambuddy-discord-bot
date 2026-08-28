@@ -64,6 +64,9 @@ async def on_ready():
                 count = await sync_commands(bot)
                 slash_synced = True
                 log.info("Registered %d guild slash commands", count)
+            except ValueError as exc:
+                log.error("Slash channel validation failed: %s", exc)
+                return
             except Exception as exc:
                 log.error("Slash registration failed (%s). Check application command authorization and forum access.", type(exc).__name__)
                 return  # Do not tell the installer the release is ready.

@@ -1,13 +1,15 @@
-"""Register only this bot's commands in the guild owning its configured forum."""
+"""Register this bot's commands in the guild owning its configured thread parent."""
 import discord
 import config
 
 
 async def sync_commands(bot):
-    forum = bot.get_channel(config.FORUM_CHANNEL_ID) or await bot.fetch_channel(config.FORUM_CHANNEL_ID)
-    if not isinstance(forum, discord.ForumChannel):
-        raise ValueError("Configured channel is not a forum")
-    guild = discord.Object(id=forum.guild.id)
+    parent = bot.get_channel(config.FORUM_CHANNEL_ID) or await bot.fetch_channel(config.FORUM_CHANNEL_ID)
+    # FORUM_CHANNEL_ID is a legacy variable name. Existing installations also
+    # use regular guild text channels with threads, which submission already supports.
+    if not isinstance(parent, (discord.ForumChannel, discord.TextChannel)):
+        raise ValueError(f"Configured thread parent must be a guild text/forum channel, got {type(parent).__name__}")
+    guild = discord.Object(id=parent.guild.id)
     bot.tree.copy_global_to(guild=guild)
     synced = await bot.tree.sync(guild=guild)
     expected = {command.name for command in bot.tree.get_commands()}

@@ -28,7 +28,7 @@ class SubmissionCog(commands.Cog):
             return
         thread = ctx.channel
         if not isinstance(thread, discord.Thread) or thread.parent_id != config.FORUM_CHANNEL_ID:
-            await ctx.send("Użyj /drukuj w wątku forum przeznaczonego na wydruki. Tekstowo: `!print NazwaDrukarki` + załącznik.")
+            await ctx.send("Użyj /drukuj w wątku kanału przeznaczonego na wydruki. Tekstowo: `!print NazwaDrukarki` + załącznik.")
             return
         if not member_is_allowed(ctx.author, config.ALLOWED_ROLE_IDS):
             await ctx.send("Nie masz roli uprawniającej do zgłaszania wydruków.")

@@ -171,6 +171,30 @@ class SlashTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await sync_commands(bot),1)
         self.assertEqual(tree.sync.await_args.kwargs["guild"].id,20)
 
+    async def test_sync_accepts_existing_text_channel_threads(self):
+        channel=Mock(spec=discord.TextChannel);channel.guild=NS(id=20)
+        commands_=[NS(name="drukuj")]
+        tree=NS(copy_global_to=Mock(),sync=AsyncMock(return_value=commands_),get_commands=Mock(return_value=commands_))
+        bot=NS(get_channel=Mock(return_value=channel),tree=tree)
+        self.assertEqual(await sync_commands(bot),1)
+        self.assertEqual(tree.sync.await_args.kwargs["guild"].id,20)
+
+    async def test_sync_fetches_uncached_text_channel(self):
+        channel=Mock(spec=discord.TextChannel);channel.guild=NS(id=21)
+        commands_=[NS(name="drukuj")]
+        tree=NS(copy_global_to=Mock(),sync=AsyncMock(return_value=commands_),get_commands=Mock(return_value=commands_))
+        bot=NS(get_channel=Mock(return_value=None),fetch_channel=AsyncMock(return_value=channel),tree=tree)
+        self.assertEqual(await sync_commands(bot),1)
+        self.assertEqual(tree.sync.await_args.kwargs["guild"].id,21)
+
+    async def test_sync_refuses_private_or_non_parent_channels(self):
+        for kind in (discord.DMChannel,discord.CategoryChannel,discord.Thread):
+            tree=NS(copy_global_to=Mock(),sync=AsyncMock())
+            bot=NS(get_channel=Mock(return_value=Mock(spec=kind)),tree=tree)
+            with self.subTest(kind=kind),self.assertRaises(ValueError):
+                await sync_commands(bot)
+            tree.sync.assert_not_awaited()
+
     async def test_autocomplete_api_failure_returns_no_guesses(self):
         directory=PrinterDirectory(NS(get_printers=AsyncMock(side_effect=OSError())))
         self.assertEqual(await directory.choices("a"),[])
