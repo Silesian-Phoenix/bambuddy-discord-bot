@@ -6,6 +6,8 @@ CLAUDE.md
 .env
 
 # Runtime state
+printer_notifications.json
+printer_notifications.json.*.tmp
 jobs.json
 approvals.json
 notification_outbox.json

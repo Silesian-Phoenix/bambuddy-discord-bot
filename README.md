@@ -176,6 +176,50 @@ cogs/
 
 ---
 
+## Independent printer notifications (current)
+
+`cogs.printer_notifications` independently reads Bambuddy REST API for **all
+readable printers**, including prints started outside Discord. No webhook provider,
+administrator login, MQTT connection, or change to Bambuddy is required. The old
+receiver extension is no longer loaded (port 18085 is not opened by this version).
+Do not use the old `bot-notifications-switch.py` helper with this version.
+
+Supported: print start, successful completion, cancellation/abort, failed print,
+new HMS errors, and printer offline/online. There is **no AMS-management/drying
+notifier**. A print outcome comes from `/print-log/`, not a guessed FINISH/FAILED
+telemetry transition. Unknown authors are explicitly unknown. `/powiadomienia`
+shows API-read health, pending messages and recent delivered-message count.
+
+Cards use a colored status title, printer/file, duration/estimate, filament usage
+when reported, Bambuddy username and an inline photo. Finish photos are downloaded
+through authenticated API and checked against archive run start time and completion
+time (photo filenames on this installation use Europe/Warsaw). If unavailable,
+recent events may get a clearly labeled **current** camera snapshot; photos are
+best-effort, max 2 MB and at most one live capture per printer per 30 seconds.
+No camera stream or lights are controlled. Missing photo never blocks text.
+
+Polling waits 15 seconds after each pass; request/delivery time can add latency.
+Offline/online requires two successful API samples with changed `connected` value.
+An API timeout is **not** evidence that a printer is offline. First startup creates
+a quiet baseline: existing prints/old errors do not generate a notification flood.
+New history entries recover missed completions/cancellations and short prints.
+Transient errors/connectivity changes entirely between polls cannot be recovered.
+The history must remain available in Bambuddy; catch-up is bounded to 25,000 rows
+per pass and reports an error rather than silently skipping an overflow.
+
+`printer_notifications.json` contains atomic detector state and the durable outbox,
+is ignored by Git, and survives restart. Pending sends retry; interrupted sends
+search the last 100 Discord messages for a stable marker before resending. This
+reduces duplicate delivery but is not a strict exactly-once guarantee after a long
+outage or deletion of Discord messages. Sent records are retained for seven days.
+Do not remove/reset this state as a troubleshooting shortcut.
+
+The previous native Discord provider is **not modified** by deployment. Both may
+post until the operator disables the old provider after verifying a real event.
+Existing bot request cards/owner pings remain in their own threads; general printer
+notifications go to the configured channel (`FORUM_CHANNEL_ID`, a text channel on
+this installation). Deploying to an actual Forum channel requires a text destination.
+
 ## Troubleshooting
 
 **API access and `/plyta`**
@@ -187,15 +231,9 @@ HTTP 401/403 now report authentication/permission errors without printing secret
 timeouts and other uncertain results are never automatically retried. Do not test
 plate-clear on a running printer: acknowledgement may release the next queued job.
 
-Notification-provider configuration is an administrative operation unavailable to
-API keys in current Bambuddy. The task-scoped cutover helper supports `--login` for
-a one-time user session with notification read/create/update permissions. It asks
-for the password in a terminal, keeps credentials in memory only, and attempts
-logout on exit. It does not install an admin session in the bot, change `.env`, or
-grant permissions. HTTP LAN transport is not encrypted; use only a trusted network
-or configure HTTPS first. The helper refuses accounts requiring 2FA (use the web
-panel instead; do not disable 2FA). The old provider stays active until a delivered
-test has been explicitly confirmed.
+Notification-provider administration is not used by the independent notifier.
+The existing key needs status/history read access and camera access for photos.
+HTTP LAN transport is not encrypted; use a trusted network or configure HTTPS.
 
 **`!print` does nothing / bot doesn't respond**
 - Confirm you're using the command inside a Forum thread, not a regular channel.

@@ -28,6 +28,7 @@ TITLES = {
     "test": "🧪 Test powiadomień bota",
     "print_start": "🖨️ Rozpoczęto druk", "print_complete": "✅ Druk zakończony",
     "print_failed": "❌ Błąd wydruku", "print_stopped": "⏹️ Wydruk zatrzymany",
+    "print_cancelled": "⏹️ Wydruk anulowany", "printer_online": "🟢 Drukarka online",
     "print_progress": "🖨️ Postęp wydruku", "printer_offline": "⚠️ Drukarka offline",
     "printer_error": "❌ Błąd drukarki", "filament_low": "⚠️ Niski poziom filamentu",
     "print_missing_spool_assignment": "⚠️ Brak przypisania szpuli",
@@ -46,6 +47,7 @@ TITLES = {
     "queue_completed": "✅ Kolejka zakończona",
 }
 FIELDS = {
+    "photo_note": "Zdjęcie stołu", "print_log_id": "Wpis historii Bambuddy",
     "printer": "Drukarka", "filename": "Plik", "job_name": "Zadanie",
     "username": "Użytkownik Bambuddy", "estimated_time": "Szacowany czas",
     "eta": "Przewidywany koniec", "duration": "Czas druku", "progress": "Postęp",
@@ -194,18 +196,22 @@ class NotificationRelay:
                     return
         await self.outbox.update(key, state="sending", attempts=record.get("attempts", 0)+1)
         payload = record["payload"]
-        options = dict(embed=event_embed(payload, key), allowed_mentions=discord.AllowedMentions.none())
+        options = dict(embed=self.build_embed(payload, key), allowed_mentions=discord.AllowedMentions.none())
         photo = None
         if payload.get("image"):
             raw = base64.b64decode(payload["image"])
             photo = discord.File(io.BytesIO(raw), filename="snapshot." + ("jpg" if raw.startswith(b"\xff\xd8") else "png"))
             options["file"] = photo
+            options['embed'].set_image(url='attachment://'+photo.filename)
         try:
             message = await channel.send(**options)
         finally:
             if photo:
                 photo.close()
         await self.mark_sent(key, message.id)
+
+    def build_embed(self, payload, key):
+        return event_embed(payload, key)
 
     async def mark_sent(self, key, message_id):
         # Retain the small deduplication record, not large photos or rendered text.

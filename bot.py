@@ -49,7 +49,7 @@ EXTENSIONS = [
     "cogs.approvals",   # reaction handler — approve/deny pending requests
     "cogs.commands",    # !queue, !status, !printers, !pingbuddy
     "cogs.monitor",     # printer poll loop + notifications
-    "cogs.notifications",  # authenticated Bambuddy event relay (private config)
+    "cogs.printer_notifications",  # independent REST polling; no webhook listener
 ]
 
 
