@@ -7,7 +7,7 @@ import config
 import approval_registry
 import maintenance
 from cards import job_card
-from utils import is_gcode_3mf, member_is_allowed, sanitize_folder_name, download_url
+from utils import is_gcode_3mf, member_is_allowed, download_url
 from printers import printer_autocomplete
 
 
@@ -81,7 +81,7 @@ class SubmissionCog(commands.Cog):
             message = await thread.send(**send_options)
             source_id, attachment = ctx.message.id, a
         approval_registry.add(message.id, thread.id, thread.guild.id, ctx.author.id, a.filename,
-            attachment.url, a.size, sanitize_folder_name(thread.name), source_message_id=source_id,
+            attachment.url, a.size, config.UPLOAD_FOLDER_NAME, source_message_id=source_id,
             attachment_id=attachment.id, submission_id=submission_id, printer_id=str(printer["id"]),
             printer_name=printer.get("name"), printer_model=printer.get("model"))
         cog = self.bot.get_cog("ApprovalsCog")

@@ -40,6 +40,15 @@ Command replies are private for slash invocations; the shared job card remains p
 
 ## Behavior
 
+- New uploads always enter the single root library folder `Discord` (created on
+  first upload if absent). Names of Discord threads and printers no longer choose
+  folders. Old pending requests without an uploaded file use the same inbox.
+  Files already uploaded are reused in place, never moved or duplicated. Operators
+  can move files manually later. Folder lookup fails closed on ambiguous roots;
+  concurrent uploads within the bot cannot create duplicate inboxes.
+- Cancellation and plate confirmations edit ephemeral messages via the interaction
+  response API. A Discord confirmation failure after a successful Bambuddy request
+  is logged separately and never presented as a failed API action or retried.
 - `/kolejka` / `!queue` shows the selected printer's current print above pending
   jobs, including prints started outside the bot. Progress and approximate time
   remaining come from live printer telemetry; paused, offline, failed and unknown
@@ -85,7 +94,7 @@ Command replies are private for slash invocations; the shared job card remains p
 
 ## Verification
 
-Run `python -m unittest -v test_bot test_printers test_status_colors test_queue` with requirements installed. Tests mock all
+Run `python -m unittest -v test_bot test_printers test_status_colors test_queue test_actions_uploads` with requirements installed. Tests mock all
 external calls and use temporary state files; never run `bot.py` as a test with
 the production token. Only one service instance may use these JSON registries.
 

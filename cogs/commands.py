@@ -43,7 +43,9 @@ class ConfirmAction(discord.ui.View):
         if interaction.user.id != self.user_id or interaction.guild_id != self.guild_id:
             await interaction.response.send_message("To potwierdzenie należy do innej osoby.", ephemeral=True)
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        # A component update keeps the original confirmation as the edit target.
+        # Its ephemeral message cannot be edited through the channel Message API.
+        await interaction.response.defer(thinking=False)
         async with self._lock:
             if maintenance.active():
                 await interaction.followup.send("Trwa aktualizacja bota. Spróbuj za chwilę.", ephemeral=True)
@@ -70,20 +72,30 @@ class ConfirmAction(discord.ui.View):
                     if not (can_approve(member) or (job and job["user_id"] == member.id)):
                         await interaction.followup.send("Możesz anulować tylko własne zadanie.", ephemeral=True)
                         return
-                    if item.get("status") != "pending" or str(item.get("printer_id")) != self.printer_id:
+                    if (str(item.get("id")) != str(self.item_id) or
+                            item.get("status") != "pending" or str(item.get("printer_id")) != self.printer_id):
                         await interaction.followup.send("Zadanie nie oczekuje już w tej kolejce. Nie przerwano druku.", ephemeral=True)
                         return
                     self.used = True
                     await self.cog.bambuddy.cancel_queue_item(self.item_id)
                     text = "Wysłano anulowanie zadania kolejki. Karta zaktualizuje się po potwierdzeniu przez Bambuddy."
-                for child in self.children:
-                    child.disabled = True
-                await interaction.message.edit(content=text, embed=None, view=self)
-                await interaction.followup.send(text, ephemeral=True)
-                self.stop()
             except Exception as exc:
                 log.warning("Confirmed action failed: %s", type(exc).__name__)
                 await interaction.followup.send("Nie potwierdzono wyniku. Sprawdź stan w Bambuddy przed kolejną próbą.", ephemeral=True)
+                return
+            # The API action succeeded. A Discord edit failure must never change
+            # that result or invite another cancellation/physical plate command.
+            for child in self.children:
+                child.disabled = True
+            self.stop()
+            try:
+                await interaction.edit_original_response(content=text, embed=None, view=self)
+            except discord.HTTPException as exc:
+                log.warning("Action succeeded; confirmation edit failed: %s", type(exc).__name__)
+            try:
+                await interaction.followup.send(text, ephemeral=True)
+            except discord.HTTPException as exc:
+                log.warning("Action succeeded; confirmation followup failed: %s", type(exc).__name__)
 
 
 class CommandsCog(commands.Cog):

@@ -125,6 +125,7 @@ class RoutingTests(PipelineTests):
         with patch.multiple(config,FORUM_CHANNEL_ID=90,ALLOWED_ROLE_IDS=set(),APPROVER_ROLE_IDS=[5],SUPERUSER_IDS=set()),patch.dict(SubmissionCog.print_cmd.callback.__globals__,download_url=download):
             await SubmissionCog.print_cmd.callback(SubmissionCog(bot),ctx,"Bambi",a)
         r=ar.get(555)
+        self.assertEqual(r["folder_name"], "Discord")
         self.assertEqual((r["printer_id"],r["source_message_id"],r["attachment_id"]),("4",555,556))
         approvals.decide.assert_not_awaited()
         self.assertIn("file",channel.send.await_args.kwargs)

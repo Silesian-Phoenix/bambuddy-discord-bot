@@ -1,3 +1,4 @@
+import asyncio
 import aiohttp
 import aiofiles
 
@@ -11,6 +12,7 @@ class BambuddyClient:
             "X-API-Key": api_key,
             "Accept": "application/json",
         }
+        self._folder_lock = asyncio.Lock()
 
     def _url(self, path: str) -> str:
         return f"{self.base_url}/api/v1{path}"
@@ -40,13 +42,18 @@ class BambuddyClient:
                 return await resp.json()
 
     async def get_or_create_folder(self, name: str) -> str:
-        """Return the folder ID for *name*, creating it if it doesn't exist."""
-        folders = await self.list_folders()
-        for folder in folders:
-            if folder.get("name", "").lower() == name.lower():
-                return str(folder.get("id") or folder.get("folder_id"))
-        created = await self.create_folder(name)
-        return str(created.get("id") or created.get("folder_id"))
+        """Find one root folder, without creating duplicates for concurrent uploads."""
+        async with self._folder_lock:
+            folders = await self.list_folders()
+            matches = [f for f in folders if f.get("name", "").casefold() == name.casefold()
+                       and f.get("parent_id") is None]
+            if len(matches) > 1:
+                raise ValueError("Multiple matching root upload folders")
+            folder = matches[0] if matches else await self.create_folder(name)
+            folder_id = folder.get("id") or folder.get("folder_id")
+            if folder_id is None:
+                raise ValueError("Upload folder response missing ID")
+            return str(folder_id)
 
     async def upload_file(self, file_path: str, filename: str, folder_id: str | None = None) -> dict:
         url = self._url("/library/files")

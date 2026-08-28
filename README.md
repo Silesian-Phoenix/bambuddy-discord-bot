@@ -9,7 +9,7 @@ A Discord bot that integrates a **Forum channel** with [Bambuddy](https://wiki.b
 1. A user runs `!print` inside a forum thread with a `.gcode.3mf` file attached.
 2. **Superusers** → file is immediately uploaded to Bambuddy and added to the queue.
 3. **Everyone else** → bot posts an approval request pinging the configured approver, who reacts ✅ to approve or ❌ to deny.
-4. On approval: bot downloads the file, uploads it to Bambuddy (into a folder named after the forum thread), and queues it.
+4. On approval: bot downloads the file, uploads it to the shared root `Discord` folder in Bambuddy, and queues it. The folder is created on first upload if missing; existing files are not moved.
 5. The bot pings the submitter when their print **starts** and when it **finishes**.
 
 ---
@@ -152,7 +152,7 @@ All commands use the `!` prefix.
 
 1. Create a **Forum** channel in your Discord server and set `FORUM_CHANNEL_ID` to its ID.
 2. Users open a thread describing their print, attach their `.gcode.3mf`, and send `!print`.
-3. The bot uploads the file into a Bambuddy folder named after the thread title.
+3. The bot uploads every new file into the same root `Discord` folder in Bambuddy. Move files manually later if needed.
 4. The submitter is pinged when their print starts and again when it finishes (or errors).
 
 ---

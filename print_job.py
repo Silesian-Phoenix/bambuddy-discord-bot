@@ -122,12 +122,14 @@ async def run(bambuddy, request, thread, message, confirm_filament=False):
             with tempfile.TemporaryDirectory() as tmp:
                 path = str(Path(tmp) / "upload.gcode.3mf")
                 await download_url(url, path)
-                folder = await bambuddy.get_or_create_folder(request["folder_name"])
+                # Also applies to old pending requests that have not uploaded yet.
+                # Existing file_id values are reused; no old files are moved.
+                folder = await bambuddy.get_or_create_folder(config.UPLOAD_FOLDER_NAME)
                 uploaded = await bambuddy.upload_file(path, request["filename"], folder_id=folder)
                 fid = uploaded.get("id") or uploaded.get("file_id")
                 if fid is None:
                     raise ValueError("Upload response missing ID")
-                remember(request, file_id=str(fid))
+                remember(request, file_id=str(fid), folder_name=config.UPLOAD_FOLDER_NAME)
         except Exception as exc:
             log.warning("Download/upload failed for card %s: %s", request["message_id"], type(exc).__name__)
             await fail(message, request, "Nie udało się pobrać lub przesłać pliku. Możesz ponowić; jeżeli usunięto załącznik, zgłoś plik ponownie.")
