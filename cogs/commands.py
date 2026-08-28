@@ -1,244 +1,170 @@
-"""
-Bot commands: !queue, !status, !printers, !pingbuddy
-"""
-
+"""Polish commands; confirmation UI for physical plate actions and cancellation."""
+import asyncio
 import logging
 import aiohttp
 import discord
 from discord.ext import commands
-
 import config
 import job_registry
-from utils import printer_state_emoji
+import maintenance
+from cards import safe, duration
+from permissions import can_approve, can_clear_plate
 
 log = logging.getLogger("bambuddy-bot")
 
 
+class ConfirmAction(discord.ui.View):
+    def __init__(self, cog, user_id, guild_id, action, item_id=None):
+        super().__init__(timeout=60)
+        self.cog, self.user_id, self.guild_id = cog, user_id, guild_id
+        self.action, self.item_id = action, item_id
+        self._lock = asyncio.Lock()
+        self.used = False
+        self.message = None
+        self.confirm.label = "Płyta jest pusta — potwierdzam" if action == "plate" else "Anuluj to zadanie"
+
+    async def on_timeout(self):
+        for child in self.children:
+            child.disabled = True
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
+
+    @discord.ui.button(label="Potwierdź", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction, button):
+        if maintenance.active():
+            await interaction.response.send_message("Trwa aktualizacja bota. Spróbuj za chwilę.", ephemeral=True)
+            return
+        if interaction.user.id != self.user_id or interaction.guild_id != self.guild_id:
+            await interaction.response.send_message("To potwierdzenie należy do innej osoby.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        async with self._lock:
+            if maintenance.active():
+                await interaction.followup.send("Trwa aktualizacja bota. Spróbuj za chwilę.", ephemeral=True)
+                return
+            if self.used:
+                await interaction.followup.send("Ta operacja została już obsłużona.", ephemeral=True)
+                return
+            try:
+                member = await interaction.guild.fetch_member(interaction.user.id)
+                if self.action == "plate":
+                    if not can_clear_plate(member):
+                        await interaction.followup.send("Nie masz uprawnień operatora.", ephemeral=True)
+                        return
+                    status = await self.cog.bambuddy.get_printer_status(config.PRINTER_ID)
+                    if status.get("connected") is False or str(status.get("state", "")).lower() not in ("idle", "finish", "finished", "completed"):
+                        await interaction.followup.send("Stan drukarki nie pozwala bezpiecznie potwierdzić pustej płyty.", ephemeral=True)
+                        return
+                    self.used = True  # No automatic repeat after an ambiguous response.
+                    await self.cog.bambuddy.clear_plate(config.PRINTER_ID)
+                    text = "Potwierdzono opróżnienie płyty. Bambuddy może uruchomić kolejne zadanie."
+                else:
+                    item = await self.cog.bambuddy.get_queue_item(self.item_id)
+                    job = job_registry.get_for_queue_item(item)
+                    if not (can_approve(member) or (job and job["user_id"] == member.id)):
+                        await interaction.followup.send("Możesz anulować tylko własne zadanie.", ephemeral=True)
+                        return
+                    if item.get("status") != "pending" or str(item.get("printer_id")) != str(config.PRINTER_ID):
+                        await interaction.followup.send("Zadanie nie oczekuje już w tej kolejce. Nie przerwano druku.", ephemeral=True)
+                        return
+                    self.used = True
+                    await self.cog.bambuddy.cancel_queue_item(self.item_id)
+                    text = "Wysłano anulowanie zadania kolejki. Karta zaktualizuje się po potwierdzeniu przez Bambuddy."
+                for child in self.children:
+                    child.disabled = True
+                await interaction.message.edit(content=text, embed=None, view=self)
+                await interaction.followup.send(text, ephemeral=True)
+                self.stop()
+            except Exception as exc:
+                log.warning("Confirmed action failed: %s", type(exc).__name__)
+                await interaction.followup.send("Nie potwierdzono wyniku. Sprawdź stan w Bambuddy przed kolejną próbą.", ephemeral=True)
+
+
 class CommandsCog(commands.Cog):
-    def __init__(self, bot: commands.Bot):
+    def __init__(self, bot):
         self.bot = bot
 
     @property
     def bambuddy(self):
         return self.bot.bambuddy
 
-    @commands.command(name="queue", help="Show the current print queue.")
-    async def show_queue(self, ctx: commands.Context):
-        try:
-            queue = await self.bambuddy.get_queue(config.PRINTER_ID)
-        except Exception as e:
-            await ctx.send(f"❌ Could not fetch queue: `{e}`")
-            return
-
+    @commands.command(name="queue", aliases=["kolejka"], help="Pokaż zadania oczekujące na wydruk.")
+    @commands.guild_only()
+    async def show_queue(self, ctx):
+        queue = await self.bambuddy.get_queue(config.PRINTER_ID)
         if not queue:
-            await ctx.send(embed=discord.Embed(
-                title="🖨️ Print Queue",
-                description="The queue is empty! Submit a `.gcode.3mf` file to get started.",
-                color=discord.Color.blurple(),
-            ))
+            await ctx.send("Kolejka jest pusta. Dołącz plik `.gcode.3mf` do wiadomości `!print` w wątku wydruku.")
             return
+        for offset in range(0, len(queue), 10):
+            lines = []
+            for index, item in enumerate(queue[offset:offset+10], offset+1):
+                job = job_registry.get_for_queue_item(item)
+                who = f"<@{job['user_id']}>" if job else "spoza bota"
+                name = safe(item.get("library_file_name") or item.get("archive_name") or "Wydruk", 130)
+                lines.append(f"**{index}.** {name} — {who} · ID {item['id']}")
+            await ctx.send(embed=discord.Embed(title=f"🖨️ Kolejka · {len(queue)} zadań",
+                description="\n".join(lines), color=0x5865F2))
 
-        lines = []
-        for i, item in enumerate(queue, 1):
-            name = item.get("library_file_name", item.get("name", "Unknown"))
-            job  = job_registry.get_for_queue_item(item)
-            who  = f"<@{job['user_id']}>" if job else "unknown"
-            lines.append(f"**{i}.** `{name}` — {who}")
-
-        await ctx.send(embed=discord.Embed(
-            title=f"🖨️ Print Queue ({len(queue)} job{'s' if len(queue) != 1 else ''})",
-            description="\n".join(lines),
-            color=discord.Color.blurple(),
-        ))
-
-    @commands.command(name="cancel", help="Cancel a queued print job by its position number.")
-    async def cancel_print(self, ctx: commands.Context, position: int = 0):
-        if position < 1:
-            await ctx.send(embed=discord.Embed(
-                title="❌ Invalid Usage",
-                description="Provide the queue position to cancel, e.g. `!cancel 2`.",
-                color=discord.Color.red(),
-            ))
+    @commands.command(name="cancel", aliases=["anuluj"], help="Anuluj pozycję z kolejki, np. !cancel 2.")
+    @commands.guild_only()
+    async def cancel_print(self, ctx, position: int = 0):
+        queue = await self.bambuddy.get_queue(config.PRINTER_ID)
+        if not 1 <= position <= len(queue):
+            await ctx.send("Podaj aktualną pozycję zadania, np. `!cancel 2`. Listę pokaże `!queue`.")
             return
-
-        try:
-            queue = await self.bambuddy.get_queue(config.PRINTER_ID)
-        except Exception as e:
-            await ctx.send(f"❌ Could not fetch queue: `{e}`")
+        item = queue[position-1]
+        job = job_registry.get_for_queue_item(item)
+        if not (can_approve(ctx.author) or (job and job["user_id"] == ctx.author.id)):
+            await ctx.send("Możesz anulować tylko własne zadanie, chyba że jesteś opiekunem.")
             return
+        view = ConfirmAction(self, ctx.author.id, ctx.guild.id, "cancel", str(item["id"]))
+        view.message = await ctx.send(f"Anulować **{safe(item.get('library_file_name') or 'wydruk')}** (ID {item['id']})? Potwierdzenie ważne 60 sekund.", view=view)
 
-        if position > len(queue):
-            await ctx.send(embed=discord.Embed(
-                title="❌ Invalid Position",
-                description=f"The queue only has {len(queue)} item{'s' if len(queue) != 1 else ''}.",
-                color=discord.Color.red(),
-            ))
-            return
-
-        item    = queue[position - 1]
-        item_id = str(item.get("id") or item.get("queue_id") or "")
-        name    = item.get("library_file_name", item.get("name", "Unknown"))
-        job     = job_registry.get_for_queue_item(item)
-
-        is_admin = ctx.author.id in config.SUPERUSER_IDS or ctx.author.id == config.APPROVER_ID
-        is_owner = job is not None and job["user_id"] == ctx.author.id
-
-        log.info("Cancel requested by %s for queue item %s ('%s') at position %d", ctx.author, item_id, name, position)
-        if not (is_admin or is_owner):
-            await ctx.send(embed=discord.Embed(
-                title="❌ Not Authorized",
-                description="You can only cancel your own print jobs.",
-                color=discord.Color.red(),
-            ))
-            return
-
-        if not item_id:
-            await ctx.send(embed=discord.Embed(
-                title="❌ Cannot Cancel",
-                description="Could not determine the queue item ID from Bambuddy's response.",
-                color=discord.Color.red(),
-            ))
-            return
-
-        try:
-            await self.bambuddy.cancel_queue_item(item_id)
-        except aiohttp.ClientResponseError as e:
-            await ctx.send(embed=discord.Embed(
-                title="❌ Cancel Failed",
-                description=f"Bambuddy returned HTTP {e.status}.\n```{e.message}```",
-                color=discord.Color.red(),
-            ))
-            return
-        except Exception as e:
-            await ctx.send(embed=discord.Embed(
-                title="❌ Cancel Failed",
-                description=f"```{e}```",
-                color=discord.Color.red(),
-            ))
-            return
-
-        # Mark the job as finished in the registry so notifications are suppressed
-        if job:
-            job["notified_start"]  = True
-            job["notified_finish"] = True
-            job_registry.save()
-
-        await ctx.send(embed=discord.Embed(
-            title="🗑️ Job Cancelled",
-            description=f"`{name}` (position {position}) has been removed from the queue.",
-            color=discord.Color.orange(),
-        ))
-        log.info("Queue item %s ('%s') cancelled by %s", item_id, name, ctx.author)
-
-    @commands.command(name="status", help="Show the current printer status.")
-    async def printer_status(self, ctx: commands.Context):
-        try:
-            status = await self.bambuddy.get_printer_status(config.PRINTER_ID)
-        except Exception as e:
-            await ctx.send(f"❌ Could not fetch printer status: `{e}`")
-            return
-
-        state = status.get("state", "unknown")
-        embed = discord.Embed(
-            title="🖨️ Printer Status",
-            color=discord.Color.green() if state == "idle" else discord.Color.orange(),
-        )
-        embed.add_field(name="State", value=f"{printer_state_emoji(state)} {state.capitalize()}", inline=True)
-
-        if filename := status.get("current_print"):
-            embed.add_field(name="Current Print", value=f"`{filename}`", inline=True)
-        if progress := status.get("progress"):
-            embed.add_field(name="Progress", value=f"{progress}%", inline=True)
-        if layer := status.get("layer_num"):
-            total = status.get("total_layers", "?")
-            embed.add_field(name="Layer", value=f"{layer} / {total}", inline=True)
-        if remaining := status.get("remaining_time"):
-            h, m = divmod(int(remaining), 60)
-            embed.add_field(name="Time Remaining", value=f"{h}h {m}m", inline=True)
-
-        embed.set_footer(text=f"Bambuddy • {config.BAMBUDDY_URL}")
+    @commands.command(name="status", help="Pokaż aktualny stan drukarki.")
+    @commands.guild_only()
+    async def printer_status(self, ctx):
+        status = await self.bambuddy.get_printer_status(config.PRINTER_ID)
+        state = str(status.get("state", "unknown")).lower()
+        labels = {"running":"Drukowanie", "printing":"Drukowanie", "pause":"Pauza", "paused":"Pauza",
+            "finish":"Zakończony", "idle":"Bezczynna", "failed":"Błąd", "offline":"Offline"}
+        embed = discord.Embed(title="🖨️ Stan drukarki", color=0x5865F2)
+        embed.add_field(name="Stan", value=labels.get(state, safe(state)))
+        if status.get("current_print"):
+            embed.add_field(name="Plik", value=safe(status["current_print"], 250), inline=False)
+        for field, label in (("progress", "Postęp"), ("layer_num", "Warstwa")):
+            if status.get(field) is not None:
+                value = f"{status[field]}%" if field == "progress" else f"{status[field]} / {status.get('total_layers', '?')}"
+                embed.add_field(name=label, value=value)
+        if status.get("remaining_time") is not None:
+            embed.add_field(name="Pozostało około", value=duration(status["remaining_time"]))
         await ctx.send(embed=embed)
 
-    @commands.command(name="printers", help="List all printers in Bambuddy.")
-    async def list_printers(self, ctx: commands.Context):
-        try:
-            printers = await self.bambuddy.get_printers()
-        except Exception as e:
-            await ctx.send(f"❌ Could not fetch printers: `{e}`")
+    @commands.command(name="printers", aliases=["drukarki"], help="Lista drukarek w Bambuddy.")
+    @commands.guild_only()
+    async def list_printers(self, ctx):
+        printers = await self.bambuddy.get_printers()
+        lines = [f"{safe(p.get('name', 'Drukarka'))} · {safe(p.get('model', ''))} · ID {p['id']}" for p in printers]
+        await ctx.send(embed=discord.Embed(title="Drukarki", description=("\n".join(lines) or "Brak drukarek")[:4000], color=0x5865F2))
+
+    @commands.command(name="clearplate", help="Operator: potwierdź fizyczne opróżnienie płyty.")
+    @commands.guild_only()
+    async def clear_plate(self, ctx):
+        if not can_clear_plate(ctx.author):
+            await ctx.send("Potwierdzenie pustej płyty jest dostępne wyłącznie operatorom.")
             return
+        view = ConfirmAction(self, ctx.author.id, ctx.guild.id, "plate")
+        view.message = await ctx.send("**Najpierw fizycznie usuń wydruk i sprawdź płytę.** Potwierdzenie może pozwolić Bambuddy uruchomić kolejne zadanie. Ważne 60 sekund.", view=view)
 
-        if not printers:
-            await ctx.send("No printers found in Bambuddy.")
-            return
-
-        lines = []
-        for p in printers:
-            pid  = p.get("id", "?")
-            name = p.get("name", "Unnamed")
-            model = p.get("model", "")
-            mark = "⭐ " if str(pid) == str(config.PRINTER_ID) else ""
-            lines.append(f"{mark}**{name}** `id={pid}` {model}")
-
-        embed = discord.Embed(
-            title=f"🖨️ Printers ({len(printers)})",
-            description="\n".join(lines),
-            color=discord.Color.blurple(),
-        )
-        embed.set_footer(text="⭐ = currently configured printer")
-        await ctx.send(embed=embed)
-
-    @commands.command(name="clearplate", help="Clear the printer plate (approver/superuser only).")
-    async def clear_plate(self, ctx: commands.Context):
-        is_superuser = ctx.author.id in config.SUPERUSER_IDS
-        is_approver  = ctx.author.id == config.APPROVER_ID
-        if not (is_superuser or is_approver):
-            await ctx.send(embed=discord.Embed(
-                title="❌ Not Authorized",
-                description="Only superusers or the approver can clear the plate.",
-                color=discord.Color.red(),
-            ))
-            return
-
-        try:
-            await self.bambuddy.clear_plate(config.PRINTER_ID)
-        except aiohttp.ClientResponseError as e:
-            await ctx.send(embed=discord.Embed(
-                title="❌ Clear Plate Failed",
-                description=f"Bambuddy returned HTTP {e.status}.\n```{e.message}```",
-                color=discord.Color.red(),
-            ))
-            return
-        except Exception as e:
-            await ctx.send(embed=discord.Embed(
-                title="❌ Clear Plate Failed",
-                description=f"```{e}```",
-                color=discord.Color.red(),
-            ))
-            return
-
-        await ctx.send(embed=discord.Embed(
-            title="🧹 Plate Cleared",
-            description=f"Clear-plate command sent to printer `{config.PRINTER_ID}`.",
-            color=discord.Color.green(),
-        ))
-        log.info("Clear plate sent by %s", ctx.author)
-
-    @commands.command(name="pingbuddy", help="Check if Bambuddy is reachable.")
-    async def ping_bambuddy(self, ctx: commands.Context):
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(
-                    f"{config.BAMBUDDY_URL}/health",
-                    headers={"X-API-Key": config.BAMBUDDY_API_KEY},
-                    timeout=aiohttp.ClientTimeout(total=5),
-                ) as resp:
-                    if resp.status < 300:
-                        await ctx.send(f"✅ Bambuddy is reachable at `{config.BAMBUDDY_URL}` (HTTP {resp.status})")
-                    else:
-                        await ctx.send(f"⚠️ Bambuddy responded with HTTP {resp.status}")
-        except Exception as e:
-            await ctx.send(f"❌ Cannot reach Bambuddy at `{config.BAMBUDDY_URL}`:\n```{e}```")
+    @commands.command(name="pingbuddy", help="Sprawdź połączenie z Bambuddy.")
+    @commands.guild_only()
+    async def ping_bambuddy(self, ctx):
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
+            async with session.get(f"{config.BAMBUDDY_URL}/health", headers={"X-API-Key": config.BAMBUDDY_API_KEY}) as response:
+                await ctx.send("✅ Bambuddy odpowiada." if response.status < 300 else f"⚠️ Bambuddy zwróciło HTTP {response.status}.")
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot):
     await bot.add_cog(CommandsCog(bot))

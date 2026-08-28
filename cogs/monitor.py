@@ -1,158 +1,140 @@
-"""
-Background printer monitor: polls Bambuddy on an interval and sends Discord
-notifications when a tracked print job starts or finishes.
-"""
-
+"""Queue IDs are authoritative; printer pause/offline/idle can never imply success."""
 import logging
+import time
 import discord
 from discord.ext import commands, tasks
-
 import config
 import job_registry
+import maintenance
+from cards import job_card
 
 log = logging.getLogger("bambuddy-bot")
+TERMINAL = {"completed", "failed", "cancelled", "skipped"}
+
+
+def display_state(item, telemetry):
+    state = str(item.get("status", "")).lower()
+    if state in TERMINAL:
+        return state
+    if state == "pending":
+        return "queued"
+    if state != "printing":
+        return "unknown"
+    if telemetry is None or telemetry.get("connected") is False:
+        return "offline"
+    printer = str(telemetry.get("state", "")).lower()
+    if printer in ("pause", "paused"):
+        return "paused"
+    if printer in ("running", "printing"):
+        return "printing"
+    if printer in ("offline", "disconnected"):
+        return "offline"
+    return "unknown"  # Includes FINISH while the queue hasn't confirmed completion yet.
 
 
 class MonitorCog(commands.Cog):
-    def __init__(self, bot: commands.Bot):
+    def __init__(self, bot):
         self.bot = bot
-        self._prev_state: str = "unknown"
-        self._active_job_fid: str | None = None
-        job_registry.load()
+        self._last_edit = {}
+        self._signatures = {}
+        self._last_state = {}
         self.poll_printer_status.start()
 
     def cog_unload(self):
         self.poll_printer_status.cancel()
 
-    @property
-    def bambuddy(self):
-        return self.bot.bambuddy
-
-    # ── Poll loop ─────────────────────────────────────────────────────────────
-
-    @tasks.loop(seconds=config.POLL_INTERVAL_SECONDS)
-    async def poll_printer_status(self) -> None:
+    @tasks.loop(seconds=max(10, config.POLL_INTERVAL_SECONDS))
+    async def poll_printer_status(self):
         try:
-            status = await self.bambuddy.get_printer_status(config.PRINTER_ID)
-        except Exception as e:
-            log.warning("Printer poll failed: %s", e)
-            return
-
-        state = (status.get("state") or "unknown").lower()
-        #log.info("Polled printer status: state=%s, current_print=%r", state, status.get("current_print"))
-        current_file: str = status.get("current_print") or ""
-
-        #print started
-        if state == "running" and self._prev_state != "running":
-            await self._on_print_started(current_file)
-
-        #print ended
-        elif self._prev_state == "running" and state != "running":
-            await self._on_print_ended(state) 
-
-        #elif self._prev_state == "running" and state == "errored":
-        #    await self._on_print_failed(state)
-
-        self._prev_state = state
+            await self.poll_once()
+        except Exception as exc:
+            # A malformed API reply or write failure must not silently kill the monitor.
+            log.error("Monitor iteration failed: %s", type(exc).__name__)
 
     @poll_printer_status.before_loop
-    async def _before_poll(self):
+    async def before_poll(self):
         await self.bot.wait_until_ready()
 
-    # ── State-transition handlers ─────────────────────────────────────────────
-
-    async def _on_print_started(self, current_file: str) -> None:
-        log.info("Print started — Bambuddy current_print=%r", current_file)
-
-        fid = job_registry.find_by_filename(current_file) if current_file else None
-
-        if fid is None:
-            # Bambuddy didn't return a matching filename — fall back to the
-            # oldest queued job that hasn't been notified yet.
-            fid = job_registry.find_next_unstarted()
-            if fid:
-                log.info(
-                    "No filename match for %r — using next unstarted job %s as fallback",
-                    current_file, fid,
-                )
-
-        if not fid:
-            log.info("Printing started but registry has no unstarted jobs")
+    async def poll_once(self):
+        if maintenance.active():
             return
-
-        self._active_job_fid = fid
-        job = job_registry.get(fid)
-        if job and not job.get("notified_start"):
+        approvals = self.bot.get_cog("ApprovalsCog")
+        if approvals and approvals._lock.locked():
+            return  # A submission owns its card until the queue result is durably stored.
+        jobs = {k:j for k,j in job_registry.all_jobs().items() if not j.get("notified_finish")}
+        if not jobs:
+            return
+        try:
+            telemetry = await self.bot.bambuddy.get_printer_status(config.PRINTER_ID)
+        except Exception:
+            telemetry = None
+        try:
+            pending = await self.bot.bambuddy.get_queue(config.PRINTER_ID)
+            positions = {str(i["id"]): n for n,i in enumerate(pending, 1)}
+        except Exception:
+            positions = {}
+        legacy_items = None
+        for key, job in jobs.items():
             try:
-                await self._notify_started(job)
-                job["notified_start"] = True
-                job_registry.save()
-                log.info("Sent start notification for job %s", fid)
-            except Exception as e:
-                log.warning("Failed to send start notification: %s", e)
+                if not job.get("queue_id"):
+                    if legacy_items is None:
+                        legacy_items = await self.bot.bambuddy.get_queue(config.PRINTER_ID, status=None)
+                    job = job_registry.bind_legacy(key, legacy_items)
+                    if not job.get("queue_id"):
+                        continue  # No guessing by filename, even for old jobs.
+                try:
+                    item = await self.bot.bambuddy.get_queue_item(job["queue_id"])
+                    if str(item.get("id")) != str(job["queue_id"]):
+                        raise ValueError("Unexpected queue identity")
+                    state = display_state(item, telemetry)
+                except Exception:
+                    item, state = {}, "unknown"
+                job["position"] = positions.get(str(job["queue_id"]))
+                for field in ("printer_name", "print_time_seconds", "filament_used_grams"):
+                    if item.get(field) is not None:
+                        job[field] = item[field]
+                job["state"] = state
+                await self.publish(key, job, telemetry)
+            except Exception as exc:
+                log.warning("Job %s update failed: %s", key, type(exc).__name__)
 
-    async def _on_print_ended(self, final_state: str) -> None:
-        fid = self._active_job_fid
-        self._active_job_fid = None
-
-        if not fid:
+    async def publish(self, key, job, telemetry):
+        state = job["state"]
+        embed = job_card(job, telemetry=telemetry)
+        signature = repr(embed.to_dict())
+        now = time.monotonic()
+        changed = signature != self._signatures.get(key)
+        urgent = state != self._last_state.get(key) or state in TERMINAL
+        if not urgent and (not changed or now - self._last_edit.get(key, 0) < 60):
             return
-        job = job_registry.get(fid)
-        if job and not job.get("notified_finish"):
+        thread = self.bot.get_channel(job["thread_id"]) or await self.bot.fetch_channel(job["thread_id"])
+        if job.get("message_id"):
             try:
-                await self._notify_finished(job, final_state)
-                job["notified_finish"] = True
-                job_registry.save()
-                log.info("Sent finish notification for job %s (state=%s)", fid, final_state)
-            except Exception as e:
-                log.warning("Failed to send finish notification: %s", e)
-    
-    # ── Discord notifications ─────────────────────────────────────────────────
-
-    async def _get_thread(self, thread_id: int) -> discord.Thread | None:
-        ch = self.bot.get_channel(thread_id)
-        if ch is None:
-            try:
-                ch = await self.bot.fetch_channel(thread_id)
-            except Exception:
-                return None
-        return ch if isinstance(ch, discord.Thread) else None
-
-    async def _notify_started(self, job: dict) -> None:
-        thread = await self._get_thread(job["thread_id"])
-        if thread is None:
-            return
-        user_mention = f"<@{job['user_id']}>"
-        embed = discord.Embed(
-            title="🖨️ Print Started!",
-            description=f"`{job['filename']}` is now printing.",
-            color=discord.Color.yellow(),
-        )
-        embed.set_footer(text=f"Bambuddy • {config.BAMBUDDY_URL}")
-        await thread.send(content=user_mention, embed=embed)
-
-    async def _notify_finished(self, job: dict, final_state: str) -> None:
-        thread = await self._get_thread(job["thread_id"])
-        if thread is None:
-            return
-        user_mention = f"<@{job['user_id']}>"
-        if final_state == "failed":
-            embed = discord.Embed(
-                title="❌ Print Error",
-                description=f"`{job['filename']}` encountered an error on the printer.",
-                color=discord.Color.red(),
-            )
+                message = await thread.fetch_message(job["message_id"])
+            except discord.NotFound:
+                message = await thread.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                job["message_id"] = message.id
+            else:
+                await message.edit(content=None, embed=embed, view=None,
+                    allowed_mentions=discord.AllowedMentions.none())
         else:
-            embed = discord.Embed(
-                title="✅ Print Finished!",
-                description=f"`{job['filename']}` has finished printing!",
-                color=discord.Color.green(),
-            )
-        embed.set_footer(text=f"Bambuddy • {config.BAMBUDDY_URL}")
-        # content= is required so the @mention actually pings the user
-        await thread.send(content=user_mention, embed=embed)
-        
+            message = await thread.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            job["message_id"] = message.id
+        if state in ("printing", "paused"):
+            job["notified_start"] = True
+        # Commit card identity before the notification, so a restart doesn't create another card.
+        job_registry.put(key, job)
+        if state in TERMINAL and not job.get("notified_finish"):
+            text = {"completed": "wydruk zakończony", "failed": "wystąpił błąd wydruku",
+                "cancelled": "wydruk anulowany", "skipped": "wydruk pominięty"}[state]
+            await thread.send(f"<@{job['user_id']}> — {text}. {message.jump_url}",
+                allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=job["user_id"])]))
+            job["notified_finish"] = True
+            job_registry.put(key, job)
+        self._last_edit[key] = now
+        self._signatures[key] = signature
+        self._last_state[key] = state
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot):
     await bot.add_cog(MonitorCog(bot))

@@ -1,145 +1,165 @@
-"""
-Core print-job pipeline: upload file to Bambuddy → add to queue → post result.
-
-Called by both the immediate (superuser) path in cogs/submission.py and the
-post-approval path in cogs/approvals.py.
-"""
-
+"""Durable submission state machine. Never retry an ambiguous queue POST."""
+import hashlib
+import json
 import logging
+import tempfile
+from pathlib import Path
 import aiohttp
-import discord
 
-import config
+import approval_registry
 import job_registry
-from bambuddy_client import BambuddyClient
-from utils import format_queue_position, printer_state_emoji, build_ams_mapping, color_emoji
+import config
+from cards import job_card
+from utils import download_url, build_ams_mapping
 
 log = logging.getLogger("bambuddy-bot")
 
 
-async def run(
-    bambuddy: BambuddyClient,
-    local_path: str,
-    filename: str,
-    size_mb: float,
-    folder_name: str,
-    thread: discord.Thread,
-    author: discord.Member | discord.User,
-    status_msg: discord.Message,
-) -> None:
-    """Upload *local_path*, queue it, and edit *status_msg* with the outcome.
+async def edit_card(message, request, detail=None, view=None):
+    await message.edit(content=None, embed=job_card(request, detail=detail), view=view)
 
-    All errors are caught and surfaced as embed edits — this function never raises.
-    """
 
-    async def update(desc: str, title: str = "⏳ Processing Print Job", color=discord.Color.blurple()):
-        await status_msg.edit(embed=discord.Embed(title=title, description=desc, color=color))
+def remember(request, **changes):
+    request.update(changes)
+    approval_registry.put(request["message_id"], request)
 
-    await update(f"Uploading `{filename}` to Bambuddy (folder: `{folder_name}`)…")
 
-    # 1 — Resolve/create folder + upload
+async def fail(message, request, text):
+    remember(request, state="retry", detail=text)
+    await edit_card(message, request, text)
+
+
+async def attachment_url(thread, request):
+    # Re-fetch signed Discord attachment URLs instead of caching them indefinitely.
+    if request.get("source_message_id"):
+        source = await thread.fetch_message(request["source_message_id"])
+        attachment = next((a for a in source.attachments if a.id == request["attachment_id"]), None)
+        if attachment is None:
+            raise ValueError("Source attachment removed")
+        return attachment.url
+    return request["attachment_url"]  # compatibility with pre-upgrade requests
+
+
+def mapping_details(required, slots):
+    mapping, info, error = build_ams_mapping(required, slots)
+    if error or len(mapping) != len(required) or not mapping:
+        raise ValueError("Missing material or incomplete mapping")
+    def rgb(value):
+        value = str(value or "").lstrip("#").upper()[:6]
+        return value if len(value) == 6 and all(c in "0123456789ABCDEF" for c in value) else None
+    changed = any(rgb(i["required_color"]) is None or
+        rgb(i["required_color"]) != rgb(i["actual_color"]) for i in info)
+    lines = [f"Slot {slot + 1}: {item['actual_type']} #{rgb(item['actual_color']) or '?'}"
+        f" (plik: #{rgb(item['required_color']) or '?'})" for slot, item in zip(mapping, info)]
+    fingerprint = hashlib.sha256(json.dumps([mapping, info], sort_keys=True).encode()).hexdigest()
+    return mapping, "\n".join(lines), changed, fingerprint
+
+
+def store_queued(request, item):
+    qid = item.get("id")
+    if qid is None:
+        raise ValueError("Queue response missing ID")
+    if str(item.get("printer_id")) != str(config.PRINTER_ID) or str(item.get("library_file_id")) != str(request["file_id"]):
+        raise ValueError("Queue response identity mismatch")
+    # Do not copy signed attachment URLs into the job history.
+    job = {k: v for k, v in request.items() if k not in
+        ("attachment_url", "queue_baseline", "detail", "ams_fingerprint")}
+    job.update(queue_id=str(qid), state="queued", notified_start=False, notified_finish=False)
+    for field in ("printer_name", "print_time_seconds", "filament_used_grams"):
+        if item.get(field) is not None:
+            job[field] = item[field]
+    job_registry.put(request["message_id"], job)
+    approval_registry.remove(request["message_id"])
+    return job
+
+
+async def reconcile(bambuddy, request):
+    """Recover a lost POST response without issuing another POST."""
+    existing = job_registry.get(request["message_id"])
+    if existing and existing.get("queue_id"):
+        approval_registry.remove(request["message_id"])
+        return existing
+    if "queue_baseline" not in request or not request.get("file_id"):
+        return None
+    items = await bambuddy.get_queue(config.PRINTER_ID, status=None)
+    matches = [i for i in items if str(i["id"]) not in request["queue_baseline"]
+        and str(i.get("library_file_id")) == str(request["file_id"])
+        and str(i.get("printer_id")) == str(config.PRINTER_ID)]
+    if len(matches) == 1:
+        return store_queued(request, matches[0])
+    return None
+
+
+async def run(bambuddy, request, thread, message, confirm_filament=False):
+    """Return queued/retry/needs_filament_confirmation/uncertain, with durable state."""
+    if request.get("state") in ("queue_submitting", "uncertain"):
+        try:
+            job = await reconcile(bambuddy, request)
+        except Exception as exc:
+            log.warning("Queue reconciliation failed: %s", type(exc).__name__)
+            job = None
+        if job:
+            await edit_card(message, job)
+            return "queued"
+        remember(request, state="uncertain", detail="Nie ponawiam wysłania, aby nie zdublować wydruku. Sprawdź kolejkę w Bambuddy; przycisk ponowi wyłącznie odczyt.")
+        await edit_card(message, request, request["detail"])
+        return "uncertain"
+
+    previous_fingerprint = request.get("ams_fingerprint") if confirm_filament else None
+    remember(request, state="processing", detail=None)
+    await edit_card(message, request, "Pobieranie pliku i sprawdzanie AMS…")
+    if not request.get("file_id"):
+        try:
+            url = await attachment_url(thread, request)
+            with tempfile.TemporaryDirectory() as tmp:
+                path = str(Path(tmp) / "upload.gcode.3mf")
+                await download_url(url, path)
+                folder = await bambuddy.get_or_create_folder(request["folder_name"])
+                uploaded = await bambuddy.upload_file(path, request["filename"], folder_id=folder)
+                fid = uploaded.get("id") or uploaded.get("file_id")
+                if fid is None:
+                    raise ValueError("Upload response missing ID")
+                remember(request, file_id=str(fid))
+        except Exception as exc:
+            log.warning("Download/upload failed for card %s: %s", request["message_id"], type(exc).__name__)
+            await fail(message, request, "Nie udało się pobrać lub przesłać pliku. Możesz ponowić; jeżeli usunięto załącznik, zgłoś plik ponownie.")
+            return "retry"
+
     try:
-        folder_id = await bambuddy.get_or_create_folder(folder_name)
-        log.info("Using folder '%s' (id=%s)", folder_name, folder_id)
-        upload_result = await bambuddy.upload_file(local_path, filename, folder_id=folder_id)
-        file_id = upload_result.get("id") or upload_result.get("file_id")
-        log.info("Uploaded %s → file_id=%s", filename, file_id)
-    except aiohttp.ClientResponseError as e:
-        log.exception("Upload failed: %s", e)
-        await update(
-            f"Bambuddy rejected the upload (HTTP {e.status}).\n```{e.message}```",
-            "❌ Upload Failed", discord.Color.red(),
-        )
-        return
-    except Exception as e:
-        log.exception("Upload failed: %s", e)
-        await update(f"Upload error:\n```{e}```", "❌ Upload Failed", discord.Color.red())
-        return
+        slots = await bambuddy.get_ams_filaments(config.PRINTER_ID)
+        required = await bambuddy.get_file_filaments(request["file_id"])
+        if not slots or not required:
+            raise ValueError("No verifiable filament data")
+        mapping, text, changed, fingerprint = mapping_details(required, slots)
+        remember(request, ams_text=text, ams_fingerprint=fingerprint)
+    except Exception as exc:
+        log.warning("AMS verification failed for card %s: %s", request["message_id"], type(exc).__name__)
+        await fail(message, request, "Nie można potwierdzić zgodności materiału AMS. Sprawdź filamenty i ponów. Plik nie został dodany do kolejki.")
+        return "retry"
+    if changed and previous_fingerprint != fingerprint:
+        remember(request, state="needs_filament_confirmation", detail="Kolor różni się od pliku lub nie jest znany. Sprawdź przypisanie poniżej i świadomie potwierdź zamianę.")
+        await edit_card(message, request, request["detail"])
+        return "needs_filament_confirmation"
 
-    # Register for status notifications
-    job_registry.register(
-        file_id=file_id,
-        thread_id=thread.id,
-        guild_id=thread.guild.id,
-        user_id=author.id,
-        filename=filename,
-    )
-
-    await update(f"Checking AMS filament compatibility…")
-
-    # 2 — Build AMS mapping (fail only if required material type is absent)
-    ams_mapping: list[int] | None = None
-    ams_slot_info: list[dict] = []
     try:
-        ams_slots = await bambuddy.get_ams_filaments(config.PRINTER_ID)
-        file_filaments = await bambuddy.get_file_filaments(file_id)
-        if ams_slots and file_filaments:
-            mapping, slot_info, err = build_ams_mapping(file_filaments, ams_slots)
-            if err:
-                log.warning("AMS mapping failed for %s: %s", filename, err)
-                await update(
-                    f"{err}\n\nLoad the required filament(s) and try again.",
-                    "❌ AMS Mismatch", discord.Color.red(),
-                )
-                return
-            ams_mapping = mapping or None
-            ams_slot_info = slot_info
-    except Exception as e:
-        log.warning("Could not fetch AMS/filament info, proceeding without mapping: %s", e)
-
-    await update(f"Adding `{filename}` to print queue…")
-
-    # 3 — Snapshot printer state for the success embed
+        items = await bambuddy.get_queue(config.PRINTER_ID, status=None)
+        remember(request, queue_baseline=[str(i["id"]) for i in items], state="queue_submitting")
+    except Exception as exc:
+        log.warning("Could not persist queue intent: %s", type(exc).__name__)
+        await fail(message, request, "Nie udało się przygotować bezpiecznego zapisu kolejki. Nic nie wysłano; możesz ponowić.")
+        return "retry"
     try:
-        printer_status = await bambuddy.get_printer_status(config.PRINTER_ID)
-        state = printer_status.get("state", "unknown")
-    except Exception:
-        state = "unknown"
-
-    # 4 — Add to queue
-    try:
-        await bambuddy.add_to_queue(config.PRINTER_ID, file_id, filename, ams_mapping=ams_mapping)
-        log.info("Queued %s for printer %s", filename, config.PRINTER_ID)
-    except aiohttp.ClientResponseError as e:
-        log.exception("Queue failed: %s", e)
-        await update(
-            f"Could not add to queue (HTTP {e.status}).\n```{e.message}```",
-            "❌ Queue Failed", discord.Color.red(),
-        )
-        return
-    except Exception as e:
-        log.exception("Queue failed: %s", e)
-        await update(f"Queue error:\n```{e}```", "❌ Queue Failed", discord.Color.red())
-        return
-
-    # 5 — Get queue position
-    try:
-        queue = await bambuddy.get_queue(config.PRINTER_ID)
-        position = next(
-            (i + 1 for i, item in enumerate(queue) if item.get("file_id") == file_id),
-            len(queue),
-        )
-    except Exception:
-        position = None
-
-    # 6 — Success embed
-    embed = discord.Embed(title="✅ Print Job Queued!", color=discord.Color.green())
-    embed.add_field(name="File",           value=f"`{filename}`",        inline=False)
-    embed.add_field(name="Folder",         value=f"`{folder_name}`",     inline=False)
-    embed.add_field(name="Submitted by",   value=author.mention,         inline=True)
-    embed.add_field(name="Printer Status", value=f"{printer_state_emoji(state)} {state.capitalize()}", inline=True)
-    if position is not None:
-        embed.add_field(name="Queue Position", value=format_queue_position(position), inline=True)
-    embed.add_field(name="File Size", value=f"{size_mb:.2f} MB", inline=True)
-    if ams_slot_info:
-        lines = []
-        for s in ams_slot_info:
-            raw = (s["actual_color"] or "").lstrip("#").upper()
-            hex_str = "#" + (raw[:6] if len(raw) >= 6 else raw or "?")
-            emoji = color_emoji(hex_str)
-            lines.append(f"{emoji} {s['actual_type']} `{hex_str}`")
-        embed.add_field(name="Filaments (AMS)", value="\n".join(lines), inline=False)
-    embed.set_footer(text=f"Bambuddy • {config.BAMBUDDY_URL}")
-
-    await status_msg.edit(embed=embed)
-    log.info("Successfully queued %s for %s", filename, author)
+        item = await bambuddy.add_to_queue(config.PRINTER_ID, request["file_id"],
+            request["filename"], ams_mapping=mapping)
+        job = store_queued(request, item)
+    except Exception as exc:
+        # Even a server error can occur after the operation committed. Never POST again.
+        log.warning("Ambiguous queue submission for card %s: %s", request["message_id"], type(exc).__name__)
+        if isinstance(exc, aiohttp.ClientResponseError) and exc.status in (400, 401, 403, 404, 405, 413, 415, 422):
+            await fail(message, request, f"Bambuddy odrzuciło dodanie do kolejki (HTTP {exc.status}). Popraw przyczynę i ponów.")
+            return "retry"
+        remember(request, state="uncertain", detail="Nie potwierdzono wyniku wysłania. Nie dodawaj pliku ponownie; sprawdź kolejkę lub użyj przycisku Sprawdź wynik.")
+        await edit_card(message, request, request["detail"])
+        return "uncertain"
+    await edit_card(message, job)
+    return "queued"

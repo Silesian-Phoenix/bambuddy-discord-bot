@@ -1,214 +1,174 @@
-"""
-Handles approval/denial reactions on pending print-request messages.
-
-When the configured APPROVER_ID reacts ✅ or ❌ to an approval-request message:
-  ✅ → download the stored attachment URL, upload to Bambuddy, queue, notify submitter
-  ❌ → notify submitter that their request was denied
-"""
-
+"""Persistent buttons and legacy reactions, sharing a single locked decision path."""
+import asyncio
 import logging
-import tempfile
 import discord
 from discord.ext import commands
-from pathlib import Path
 
-import config
 import approval_registry
+import job_registry
 import print_job
-from utils import download_url
+import maintenance
+from cards import job_card
+from permissions import can_approve
 
 log = logging.getLogger("bambuddy-bot")
 
-_APPROVE_EMOJI = "✅"
-_DENY_EMOJI    = "❌"
+
+class RejectModal(discord.ui.Modal, title="Powód odrzucenia"):
+    reason = discord.ui.TextInput(label="Co należy poprawić?", style=discord.TextStyle.paragraph,
+        max_length=600, required=True)
+
+    def __init__(self, cog, message_id, channel_id):
+        super().__init__(timeout=300)
+        self.cog, self.message_id, self.channel_id = cog, message_id, channel_id
+
+    async def on_submit(self, interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        result = await self.cog.decide(self.message_id, self.channel_id,
+            interaction.guild, interaction.user.id, False, str(self.reason))
+        await interaction.followup.send(result, ephemeral=True)
+
+
+class ApprovalView(discord.ui.View):
+    def __init__(self, cog, state="pending"):
+        super().__init__(timeout=None)
+        self.cog = cog
+        self.approve.label = {"retry": "Ponów", "needs_filament_confirmation": "Potwierdź zamianę AMS",
+            "uncertain": "Sprawdź wynik", "queue_submitting": "Sprawdź wynik"}.get(state, "Zatwierdź")
+        self.reject.disabled = state in ("uncertain", "queue_submitting")
+
+    @discord.ui.button(label="Zatwierdź", style=discord.ButtonStyle.success, custom_id="bb:approve:v1")
+    async def approve(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        result = await self.cog.decide(interaction.message.id, interaction.channel_id,
+            interaction.guild, interaction.user.id, True)
+        await interaction.followup.send(result, ephemeral=True)
+
+    @discord.ui.button(label="Odrzuć", style=discord.ButtonStyle.danger, custom_id="bb:reject:v1")
+    async def reject(self, interaction, button):
+        if not can_approve(interaction.user):
+            await interaction.response.send_message("Nie masz uprawnień opiekuna.", ephemeral=True)
+            return
+        await interaction.response.send_modal(RejectModal(self.cog, interaction.message.id, interaction.channel_id))
+
+    async def on_error(self, interaction, error, item):
+        log.error("Approval interaction failed: %s", type(error).__name__)
+        text = "Nie udało się dokończyć operacji. Nie wysyłaj pliku ponownie; sprawdź kartę zgłoszenia."
+        if interaction.response.is_done():
+            await interaction.followup.send(text, ephemeral=True)
+        else:
+            await interaction.response.send_message(text, ephemeral=True)
 
 
 class ApprovalsCog(commands.Cog):
-    def __init__(self, bot: commands.Bot):
+    def __init__(self, bot):
         self.bot = bot
+        self._lock = asyncio.Lock()
+        self._restored = False
 
-    @property
-    def bambuddy(self):
-        return self.bot.bambuddy
-
-    # ── Reaction listener ─────────────────────────────────────────────────────
+    async def cog_load(self):
+        self.bot.add_view(ApprovalView(self))
 
     @commands.Cog.listener()
-    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent):
-        # Ignore the bot's own reactions
-        if payload.user_id == self.bot.user.id:
+    async def on_ready(self):
+        if self._restored:
             return
+        self._restored = True
+        # Restore controls on old pending cards without pinging users.
+        for mid, request in approval_registry.all_requests().items():
+            async with self._lock:
+                request = approval_registry.get(mid)
+                if request is None:
+                    continue
+                try:
+                    request["message_id"] = int(mid)
+                    if request.get("state") == "processing":
+                        request["state"] = "retry"
+                        request["detail"] = "Przygotowanie przerwano restartem. Możesz ponowić."
+                    if request.get("state") == "queue_submitting":
+                        request["state"] = "uncertain"
+                    approval_registry.put(mid, request)
+                    thread = self.bot.get_channel(request["thread_id"]) or await self.bot.fetch_channel(request["thread_id"])
+                    message = await thread.fetch_message(int(mid))
+                    job = job_registry.get(mid)
+                    if job and job.get("queue_id"):
+                        approval_registry.remove(mid)
+                        await message.edit(content=None, embed=job_card(job), view=None)
+                    elif request.get("state") == "rejected":
+                        await message.edit(content=None, embed=job_card(request, detail=request.get("detail")), view=None)
+                        approval_registry.remove(mid)
+                    else:
+                        await self.refresh(message, request)
+                except Exception as exc:
+                    log.warning("Could not restore approval card %s: %s", mid, type(exc).__name__)
 
-        request = approval_registry.get(payload.message_id)
-        if request is None:
-            return  # not an approval-request message
+    async def refresh(self, message, request):
+        await message.edit(content=None, embed=job_card(request, detail=request.get("detail")),
+            view=ApprovalView(self, request.get("state", "pending")))
 
-        # Only members with one of the configured approver roles may act
-        if not await self._user_has_approver_role(payload):
-            return
-
-        emoji = str(payload.emoji)
-        if emoji == _APPROVE_EMOJI:
-            await self._approve(payload, request)
-        elif emoji == _DENY_EMOJI:
-            await self._deny(payload, request)
-
-    # ── Approve ───────────────────────────────────────────────────────────────
-
-    async def _approve(self, payload: discord.RawReactionActionEvent, request: dict) -> None:
-        approval_registry.remove(payload.message_id)
-
-        # Update the approval-request message so it shows as resolved
-        await self._edit_request_message(
-            payload,
-            title="✅ Print Approved",
-            description=(
-                f"`{request['filename']}` was approved by <@{payload.user_id}>. "
-                "Processing…"
-            ),
-            color=discord.Color.green(),
-        )
-
-        thread = await self._get_thread(request["thread_id"])
-        if thread is None:
-            log.warning("Could not find thread %s for approved job", request["thread_id"])
-            return
-
-        user_mention = f"<@{request['user_id']}>"
-        status_msg = await thread.send(
-            content=user_mention,
-            embed=discord.Embed(
-                title="⏳ Processing Print Job",
-                description=f"Your print was approved! Downloading `{request['filename']}`…",
-                color=discord.Color.blurple(),
-            ),
-        )
-
-        size_mb = request["size_bytes"] / (1024 * 1024)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            local_path = str(Path(tmpdir) / request["filename"])
-            try:
-                await download_url(request["attachment_url"], local_path)
-                log.info("Downloaded approved file %s (%.1f MB)", request["filename"], size_mb)
-            except Exception as e:
-                log.exception("Download failed for approved job: %s", e)
-                await status_msg.edit(embed=discord.Embed(
-                    title="❌ Download Failed",
-                    description=f"Could not download `{request['filename']}`:\n```{e}```",
-                    color=discord.Color.red(),
-                ))
-                return
-
-            author = await self._get_user(request["user_id"])
-            await print_job.run(
-                self.bambuddy,
-                local_path,
-                request["filename"],
-                size_mb,
-                request["folder_name"],
-                thread,
-                author,
-                status_msg,
-            )
-
-    # ── Deny ─────────────────────────────────────────────────────────────────
-
-    async def _deny(self, payload: discord.RawReactionActionEvent, request: dict) -> None:
-        approval_registry.remove(payload.message_id)
-
-        await self._edit_request_message(
-            payload,
-            title="❌ Print Denied",
-            description=f"`{request['filename']}` was denied by <@{payload.user_id}>.",
-            color=discord.Color.red(),
-        )
-
-        thread = await self._get_thread(request["thread_id"])
-        if thread is None:
-            return
-
-        user_mention = f"<@{request['user_id']}>"
-        await thread.send(
-            content=user_mention,
-            embed=discord.Embed(
-                title="❌ Print Request Denied",
-                description=f"`{request['filename']}` was not approved for printing.",
-                color=discord.Color.red(),
-            ),
-        )
-        log.info("Denied print request for %s (message_id=%s)", request["filename"], payload.message_id)
-
-    # ── Helpers ───────────────────────────────────────────────────────────────
-
-    async def _edit_request_message(
-        self,
-        payload: discord.RawReactionActionEvent,
-        title: str,
-        description: str,
-        color: discord.Color,
-    ) -> None:
-        try:
-            ch = self.bot.get_channel(payload.channel_id)
-            if ch is None:
-                ch = await self.bot.fetch_channel(payload.channel_id)
-            msg = await ch.fetch_message(payload.message_id)
-            await msg.edit(
-                content=None,
-                embed=discord.Embed(title=title, description=description, color=color),
-            )
-        except Exception as e:
-            log.warning("Could not edit approval request message: %s", e)
-
-    async def _get_thread(self, thread_id: int) -> discord.Thread | None:
-        ch = self.bot.get_channel(thread_id)
-        if ch is None:
-            try:
-                ch = await self.bot.fetch_channel(thread_id)
-            except Exception:
-                return None
-        return ch if isinstance(ch, discord.Thread) else None
-
-    async def _get_user(self, user_id: int) -> discord.User | None:
-        user = self.bot.get_user(user_id)
-        if user is None:
-            try:
-                user = await self.bot.fetch_user(user_id)
-            except Exception:
-                pass
-        return user
-
-
-    async def _user_has_approver_role(self, payload: discord.RawReactionActionEvent) -> bool:
-        if not config.APPROVER_ROLE_IDS:
-            log.warning("No APPROVER_ROLE_IDS configured; approval reactions are ignored")
-            return False
-
-        if payload.guild_id is None:
-            return False
-
-        guild = self.bot.get_guild(payload.guild_id)
+    async def decide(self, mid, channel_id, guild, user_id, approve, reason=None):
+        if maintenance.active():
+            return "Trwa aktualizacja bota. Zgłoszenie zostało zachowane; spróbuj za chwilę."
         if guild is None:
+            return "Ta operacja jest dostępna wyłącznie na serwerze Discord."
+        # Resolve roles freshly for every operation, including modal submissions.
+        try:
+            member = await guild.fetch_member(user_id)
+        except discord.HTTPException:
+            return "Nie udało się sprawdzić uprawnień. Spróbuj ponownie."
+        if not can_approve(member):
+            return "Nie masz uprawnień opiekuna."
+        async with self._lock:
+            if maintenance.active():
+                return "Trwa aktualizacja bota. Spróbuj za chwilę."
+            request = approval_registry.get(mid)
+            if request is None:
+                return "To zgłoszenie zostało już obsłużone."
+            if request["guild_id"] != guild.id or request["thread_id"] != channel_id:
+                return "Zgłoszenie nie pasuje do tego kanału."
+            request["message_id"] = int(mid)
+            thread = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
+            message = await thread.fetch_message(mid)
+            if not approve:
+                if request.get("state") in ("queue_submitting", "uncertain"):
+                    return "Najpierw sprawdź wynik wysłania w Bambuddy. Odrzucenie nie anuluje zadania kolejki."
+                request.update(state="rejected", approved_by=user_id, detail=reason or "Odrzucone przez opiekuna.")
+                # Persist terminal decision before editing UI, retain on Discord failure.
+                approval_registry.put(mid, request)
+                await message.edit(content=None, embed=job_card(request, detail=reason or "Odrzucone przez opiekuna."), view=None)
+                approval_registry.remove(mid)
+                await thread.send(f"<@{request['user_id']}> — zgłoszenie odrzucone. Szczegóły: {message.jump_url}",
+                    allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=request["user_id"])]))
+                return "Zgłoszenie odrzucone."
+            if request.get("state") == "rejected":
+                return "Zgłoszenie zostało odrzucone."
+            confirm = request.get("state") == "needs_filament_confirmation"
+            request["approved_by"] = user_id
             try:
-                guild = await self.bot.fetch_guild(payload.guild_id)
-            except Exception as e:
-                log.warning("Could not fetch guild %s: %s", payload.guild_id, e)
-                return False
+                result = await print_job.run(self.bot.bambuddy, request, thread, message, confirm)
+            finally:
+                remaining = approval_registry.get(mid)
+                if remaining and remaining.get("state") != "rejected":
+                    await self.refresh(message, remaining)
+            return {"queued": "Zadanie znajduje się w kolejce.", "retry": "Wystąpił problem — szczegóły na karcie; możesz ponowić.",
+                "needs_filament_confirmation": "Sprawdź przypisanie AMS na karcie i potwierdź zamianę.",
+                "uncertain": "Ponowne wysyłanie zablokowane. Sprawdź wynik w Bambuddy."}[result]
 
-        member = payload.member
+    @commands.Cog.listener()
+    async def on_raw_reaction_add(self, payload):
+        if payload.user_id == self.bot.user.id or str(payload.emoji) not in ("✅", "❌"):
+            return
+        if approval_registry.get(payload.message_id) is None:
+            return
+        guild = self.bot.get_guild(payload.guild_id) if payload.guild_id else None
+        if guild is None:
+            return
+        try:
+            await self.decide(payload.message_id, payload.channel_id, guild, payload.user_id,
+                str(payload.emoji) == "✅")
+        except Exception as exc:
+            log.warning("Legacy reaction failed: %s", type(exc).__name__)
 
-        if member is None:
-            try:
-                member = await guild.fetch_member(payload.user_id)
-            except Exception as e:
-                log.warning("Could not fetch member %s from guild %s: %s", payload.user_id, payload.guild_id, e)
-                return False
 
-        member_role_ids = {role.id for role in member.roles}
-        approver_role_ids = set(config.APPROVER_ROLE_IDS)
-
-        return bool(member_role_ids & approver_role_ids)
-
-
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot):
     await bot.add_cog(ApprovalsCog(bot))

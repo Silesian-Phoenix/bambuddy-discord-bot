@@ -18,6 +18,9 @@ import discord
 from discord.ext import commands
 
 import config
+import approval_registry
+import job_registry
+from pathlib import Path
 from bambuddy_client import BambuddyClient
 
 # ─── Logging ─────────────────────────────────────────────────────────────────
@@ -33,7 +36,7 @@ intents = discord.Intents.default()
 intents.message_content = True
 intents.guilds = True
 
-bot = commands.Bot(command_prefix="!", intents=intents)
+bot = commands.Bot(command_prefix="!", intents=intents, allowed_mentions=discord.AllowedMentions.none())
 bot.bambuddy = BambuddyClient(config.BAMBUDDY_URL, config.BAMBUDDY_API_KEY)
 
 EXTENSIONS = [
@@ -52,18 +55,37 @@ async def on_ready():
     await bot.change_presence(
         activity=discord.Activity(
             type=discord.ActivityType.watching,
-            name="for .gcode.3mf uploads",
+            name="wydruki • !print / !kolejka",
         )
     )
+    # Local readiness marker for the controlled installer (no tokens or IDs).
+    Path(__file__).with_name(".bot-ready").touch(mode=0o600)
 
 
 # ─── Entry point ──────────────────────────────────────────────────────────────
 
 async def main():
+    approval_registry.load()
+    job_registry.load()
     async with bot:
         for ext in EXTENSIONS:
             await bot.load_extension(ext)
         await bot.start(config.DISCORD_TOKEN)
+
+
+@bot.event
+async def on_command_error(ctx, error):
+    if isinstance(error, commands.CommandNotFound):
+        return
+    if isinstance(error, commands.CommandOnCooldown):
+        await ctx.send(f"Spróbuj ponownie za {error.retry_after:.0f} s.")
+    elif isinstance(error, commands.UserInputError):
+        await ctx.send("Nieprawidłowe argumenty. Sprawdź `!help`.")
+    elif isinstance(error, commands.NoPrivateMessage):
+        await ctx.send("Użyj tej komendy na serwerze Discord.")
+    else:
+        log.error("Command failed: %s", type(getattr(error, 'original', error)).__name__)
+        await ctx.send("Nie udało się zakończyć operacji. Sprawdź kartę zgłoszenia i stan w Bambuddy przed ponownym wysłaniem pliku.")
 
 
 if __name__ == "__main__":

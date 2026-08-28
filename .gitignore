@@ -35,3 +35,10 @@ env/
 # OS
 .DS_Store
 Thumbs.db
+jobs.json.*.tmp
+approvals.json.*.tmp
+.bot-maintenance
+.bot-ready
+.env.*
+!.env.example
+!.env.sample

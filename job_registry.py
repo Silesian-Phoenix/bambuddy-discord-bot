@@ -1,99 +1,62 @@
-"""
-Persists print job metadata to jobs.json so the bot can send start/finish
-notifications even after a restart.
-
-Schema per entry (keyed by file_id string):
-    {
-        "thread_id":        int,
-        "guild_id":         int,
-        "user_id":          int,
-        "filename":         str,
-        "notified_start":   bool,
-        "notified_finish":  bool,
-    }
-"""
-
-import json
-import logging
+"""New jobs use Discord card IDs, old file-ID entries remain readable."""
 from pathlib import Path
-
-log = logging.getLogger("bambuddy-bot")
+from copy import deepcopy
+import storage
 
 JOBS_FILE = Path(__file__).parent / "jobs.json"
-
-# { file_id: job_dict }
 _registry: dict[str, dict] = {}
 
 
-def load() -> None:
+def load():
     global _registry
-    if JOBS_FILE.exists():
-        try:
-            with open(JOBS_FILE) as f:
-                _registry = json.load(f)
-            log.info("Loaded %d job(s) from %s", len(_registry), JOBS_FILE)
-        except Exception as e:
-            log.warning("Could not load jobs file: %s", e)
+    _registry = storage.read(JOBS_FILE)
 
 
-def save() -> None:
-    try:
-        with open(JOBS_FILE, "w") as f:
-            json.dump(_registry, f, indent=2)
-    except Exception as e:
-        log.warning("Could not save jobs file: %s", e)
+def save():
+    storage.write(JOBS_FILE, _registry)
 
 
-def register(file_id: str, thread_id: int, guild_id: int, user_id: int, filename: str) -> None:
-    _registry[str(file_id)] = {
-        "thread_id": thread_id,
-        "guild_id": guild_id,
-        "user_id": user_id,
-        "filename": filename,
-        "notified_start": False,
-        "notified_finish": False,
-    }
-    save()
-    log.info("Registered job file_id=%s filename=%s", file_id, filename)
+def all_jobs():
+    return deepcopy(_registry)
 
 
-def get(file_id: str) -> dict | None:
-    return _registry.get(str(file_id))
+def get(key):
+    value = _registry.get(str(key))
+    return deepcopy(value) if value is not None else None
 
 
-def _stem(filename: str) -> str:
-    """Return the base filename with all extensions stripped, lowercased."""
-    return Path(filename).name.lower().split(".")[0]
+def put(key, job):
+    global _registry
+    updated = deepcopy(_registry)
+    updated[str(key)] = deepcopy(job)
+    storage.write(JOBS_FILE, updated)
+    _registry = updated
 
 
-def find_by_filename(filename: str) -> str | None:
-    """Return the file_id for the first unfinished job whose filename matches.
-
-    Compares stems only (strips all extensions) so that Bambuddy returning
-    e.g. 'myprint' still matches a stored filename of 'myprint.gcode.3mf'.
-    """
-    if not filename:
-        return None
-    candidate = _stem(filename)
-    for fid, job in _registry.items():
-        if _stem(job["filename"]) == candidate and not job.get("notified_finish"):
-            return fid
-    return None
+def key_for_queue_item(item):
+    qid = str(item.get("id") or item.get("queue_id") or "")
+    matches = [k for k, j in _registry.items() if qid and str(j.get("queue_id", "")) == qid]
+    if len(matches) == 1:
+        return matches[0]
+    fid = str(item.get("library_file_id") or item.get("file_id") or "")
+    matches = [k for k,j in _registry.items() if not j.get("queue_id")
+        and str(j.get("file_id", k)) == fid and not j.get("notified_finish")]
+    return matches[0] if len(matches) == 1 else None
 
 
-def get_for_queue_item(item: dict) -> dict | None:
-    """Return the registry job for a Bambuddy queue item dict, or None."""
-    file_id = str(item.get("library_file_id") or item.get("file_id") or "")
-    return _registry.get(file_id) if file_id else None
+def get_for_queue_item(item):
+    key = key_for_queue_item(item)
+    return get(key) if key else None
 
 
-def find_next_unstarted() -> str | None:
-    """Return the file_id of the oldest job not yet notified of start.
-
-    Used as a fallback when Bambuddy's current_print field is absent or doesn't
-    match any registered filename.
-    """
-    for fid, job in _registry.items():
-        if not job.get("notified_start") and not job.get("notified_finish"):
-            return fid
-    return None
+def bind_legacy(key, items):
+    """Bind only unique unfinished library-file matches; never guess from filenames."""
+    job = get(key)
+    if not job or job.get("queue_id") or job.get("notified_finish"):
+        return job
+    matches = [i for i in items if str(i.get("library_file_id")) == str(job.get("file_id", key))
+        and i.get("status") in ("pending", "printing")]
+    if len(matches) == 1:
+        job.update(queue_id=str(matches[0]["id"]), file_id=str(job.get("file_id", key)))
+        put(key, job)
+    return job

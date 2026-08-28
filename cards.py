@@ -1,0 +1,64 @@
+"""Polish bounded embeds, without internal URLs or raw exceptions."""
+import discord
+
+STATES = {
+    "pending": ("🟡 Czeka na zatwierdzenie", 0xF0B232),
+    "processing": ("⏳ Przygotowywanie wydruku", 0x5865F2),
+    "needs_filament_confirmation": ("🟠 Potwierdź zamianę filamentu", 0xF0B232),
+    "retry": ("⚠️ Wymagane ponowienie", 0xF0B232),
+    "uncertain": ("⚠️ Sprawdź kolejkę w Bambuddy", 0xF0B232),
+    "queued": ("🔵 W kolejce", 0x5865F2),
+    "printing": ("🖨️ Drukowanie", 0x5865F2),
+    "paused": ("⏸️ Druk wstrzymany", 0xF0B232),
+    "offline": ("⚠️ Brak połączenia z drukarką", 0xF0B232),
+    "unknown": ("⚠️ Oczekiwanie na potwierdzenie stanu", 0xF0B232),
+    "completed": ("✅ Druk zakończony", 0x248046),
+    "failed": ("❌ Błąd wydruku", 0xDA373C),
+    "cancelled": ("⚪ Wydruk anulowany", 0x747F8D),
+    "skipped": ("⚪ Wydruk pominięty", 0x747F8D),
+    "rejected": ("❌ Zgłoszenie odrzucone", 0xDA373C),
+}
+
+
+def safe(value, limit=200):
+    return discord.utils.escape_markdown(discord.utils.escape_mentions(str(value)))[:limit]
+
+
+def duration(minutes):
+    minutes = max(0, int(minutes))
+    h, m = divmod(minutes, 60)
+    return f"{h} godz. {m} min" if h else f"{m} min"
+
+
+def job_card(job, state=None, detail=None, telemetry=None):
+    state = state or job.get("state", "pending")
+    title, color = STATES.get(state, STATES["unknown"])
+    embed = discord.Embed(title=title, color=color,
+        description=safe(job.get("filename", "Wydruk"), 250))
+    if detail:
+        embed.description += "\n\n" + safe(detail, 1400)
+    embed.add_field(name="Zgłaszający", value=f"<@{int(job['user_id'])}>")
+    embed.add_field(name="Drukarka", value=safe(job.get("printer_name") or "Bambu Lab"))
+    if job.get("position") is not None and state == "queued":
+        embed.add_field(name="Pozycja w kolejce", value=str(job["position"]))
+    if job.get("size_bytes") is not None:
+        embed.add_field(name="Plik", value=f"{job['size_bytes'] / 1048576:.2f} MB")
+    if job.get("print_time_seconds") is not None:
+        embed.add_field(name="Szacowany czas", value=duration(job["print_time_seconds"] / 60))
+    if job.get("filament_used_grams") is not None:
+        embed.add_field(name="Szacowane zużycie", value=f"{job['filament_used_grams']:.1f} g")
+    if job.get("ams_text"):
+        embed.add_field(name="Przypisanie AMS", value=safe(job["ams_text"], 1000), inline=False)
+    if job.get("approved_by"):
+        embed.add_field(name="Decyzja opiekuna", value=f"<@{int(job['approved_by'])}>")
+    if telemetry and state in ("printing", "paused"):
+        if isinstance(telemetry.get("progress"), (int, float)):
+            p = max(0, min(100, int(telemetry["progress"])))
+            embed.add_field(name="Postęp", value=f"{'█' * (p // 10)}{'░' * (10 - p // 10)} {p}%", inline=False)
+        if telemetry.get("remaining_time") is not None:
+            embed.add_field(name="Pozostało około", value=duration(telemetry["remaining_time"]))
+    if state == "completed":
+        embed.add_field(name="Odbiór", value="Poczekaj na ostygnięcie płyty. Jej opróżnienie potwierdza operator.", inline=False)
+    embed.set_footer(text=f"BambuBuddy • zgłoszenie {job.get('message_id', 'archiwalne')}" +
+        (f" • kolejka #{job['queue_id']}" if job.get("queue_id") else ""))
+    return embed

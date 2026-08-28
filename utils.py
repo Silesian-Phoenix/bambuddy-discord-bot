@@ -43,11 +43,19 @@ def is_superuser(member: discord.Member, superuser_ids: set[int]) -> bool:
 
 async def download_url(url: str, dest: str) -> None:
     """Stream-download any URL to a local path."""
-    async with aiohttp.ClientSession() as session:
+    import config
+    limit = int(config.MAX_FILE_SIZE_MB * 1024 * 1024)
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=180)) as session:
         async with session.get(url) as resp:
             resp.raise_for_status()
+            if resp.content_length and resp.content_length > limit:
+                raise ValueError("Attachment exceeds configured limit")
+            received = 0
             async with aiofiles.open(dest, "wb") as f:
                 async for chunk in resp.content.iter_chunked(1024 * 64):
+                    received += len(chunk)
+                    if received > limit:
+                        raise ValueError("Attachment exceeds configured limit")
                     await f.write(chunk)
 
 
@@ -89,7 +97,10 @@ def _color_distance(a: str, b: str) -> float:
         if len(c) == 8:  # strip alpha channel
             c = c[:6]
         if len(c) == 6:
-            return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+            try:
+                return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+            except ValueError:
+                return None
         return None
     ra, rb = parse(a), parse(b)
     if ra is None or rb is None:
