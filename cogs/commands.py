@@ -10,6 +10,7 @@ import maintenance
 from cards import safe, duration
 from permissions import can_approve, can_clear_plate
 from printers import printer_autocomplete, label
+from queue_card import current_activity
 
 log = logging.getLogger("bambuddy-bot")
 
@@ -93,26 +94,42 @@ class CommandsCog(commands.Cog):
     def bambuddy(self):
         return self.bot.bambuddy
 
-    @commands.hybrid_command(name="kolejka", aliases=["queue"], description="Pokaż kolejkę wybranej drukarki.")
+    @commands.hybrid_command(name="kolejka", aliases=["queue"], description="Pokaż bieżący wydruk i kolejkę wybranej drukarki.")
     @discord.app_commands.autocomplete(drukarka=printer_autocomplete)
     @commands.guild_only()
     async def show_queue(self, ctx, drukarka: str):
         if ctx.interaction:
             await ctx.defer(ephemeral=True)
         printer = await self.bot.printers.resolve(drukarka)
-        queue = await self.bambuddy.get_queue(str(printer["id"]))
-        if not queue:
-            await ctx.send(f"Kolejka {safe(label(printer))} jest pusta. Użyj /drukuj z wyborem drukarki i pliku.")
-            return
-        for offset in range(0, len(queue), 10):
+        printer_id = str(printer["id"])
+        status, queue = await asyncio.gather(
+            self.bambuddy.get_printer_status(printer_id),
+            self.bambuddy.get_queue(printer_id), return_exceptions=True)
+        # Each read can fail independently. Unknown is not the same as idle/empty.
+        if isinstance(status, Exception):
+            log.warning("Queue telemetry unavailable: %s", type(status).__name__)
+            status = None
+        if isinstance(queue, Exception) or not isinstance(queue, list):
+            log.warning("Queue list unavailable: %s", type(queue).__name__)
+            queue = None
+        count = len(queue) if queue is not None else 0
+        pages = max(1, (count + 9) // 10)
+        for offset in range(0, max(1, count), 10):
             lines = []
-            for index, item in enumerate(queue[offset:offset+10], offset+1):
+            for index, item in enumerate((queue or [])[offset:offset+10], offset+1):
                 job = job_registry.get_for_queue_item(item)
                 who = f"<@{job['user_id']}>" if job else "spoza bota"
                 name = safe(item.get("library_file_name") or item.get("archive_name") or "Wydruk", 130)
                 lines.append(f"**{index}.** {name} — {who} · ID {item['id']}")
-            await ctx.send(embed=discord.Embed(title=f"🖨️ {safe(label(printer),150)} · {len(queue)} zadań",
-                description="\n".join(lines), color=0x5865F2))
+            if queue is None:
+                pending = "**Oczekujące**\n⚠️ Nie udało się odczytać kolejki. Spróbuj ponownie."
+            else:
+                pending = f"**Oczekujące ({count})**\n" + ("\n".join(lines) or "Brak oczekujących zadań.")
+            description = (current_activity(status) + "\n\n" if offset == 0 else "") + pending
+            embed = discord.Embed(title=f"🖨️ {safe(label(printer),150)} · Kolejka",
+                description=description, color=0x5865F2)
+            embed.set_footer(text=f"Stan z chwili wywołania • strona {offset // 10 + 1}/{pages} • /anuluj dotyczy tylko oczekujących")
+            await ctx.send(embed=embed)
 
     @commands.hybrid_command(name="anuluj", aliases=["cancel"], description="Anuluj oczekującą pozycję w kolejce wybranej drukarki.")
     @discord.app_commands.autocomplete(drukarka=printer_autocomplete)

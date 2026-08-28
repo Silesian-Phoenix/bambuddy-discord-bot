@@ -40,6 +40,14 @@ Command replies are private for slash invocations; the shared job card remains p
 
 ## Behavior
 
+- `/kolejka` / `!queue` shows the selected printer's current print above pending
+  jobs, including prints started outside the bot. Progress and approximate time
+  remaining come from live printer telemetry; paused, offline, failed and unknown
+  states are explicit. An empty pending queue does not hide an active print.
+  Finished filenames are not mistaken for running jobs. Either API read can fail
+  without hiding the other result. This is a snapshot, refreshed by calling the
+  command again. Pending numbering for `/anuluj` is unchanged; active prints are
+  never included in that numbering.
 - AMS colors are shown as approximate Polish RGB-derived names, with HEX retained
   for precision (e.g. `czarny (#000000)`). The actual AMS color is shown first,
   followed by the requested file color. Color names do not affect matching,
@@ -77,7 +85,7 @@ Command replies are private for slash invocations; the shared job card remains p
 
 ## Verification
 
-Run `python -m unittest -v test_bot test_printers test_status_colors` with requirements installed. Tests mock all
+Run `python -m unittest -v test_bot test_printers test_status_colors test_queue` with requirements installed. Tests mock all
 external calls and use temporary state files; never run `bot.py` as a test with
 the production token. Only one service instance may use these JSON registries.
 
