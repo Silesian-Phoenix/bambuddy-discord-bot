@@ -1,8 +1,40 @@
 # Polish cards and reliable queue tracking
 
-This release preserves `!print`, `!queue`, `!cancel`, `!status`, `!printers`,
-`!clearplate` and `!pingbuddy`. Polish aliases: `!drukuj`, `!kolejka`,
-`!anuluj`, `!drukarki`. Slash commands are not introduced in this release.
+## Slash commands and explicit printer selection
+
+Commands appear under `/` in the server owning the configured forum:
+
+- `/drukuj drukarka:<name/model from autocomplete> plik:<.gcode.3mf>`
+- `/status drukarka:...`, `/kolejka drukarka:...`, `/drukarki`
+- `/anuluj drukarka:... pozycja:...`
+- `/plyta drukarka:...` (operators only, confirmation still required)
+- `/pingbuddy`
+
+The printer is mandatory for all device-specific commands. Autocomplete shows
+real names and models from Bambuddy, storing the selected printer's stable ID.
+Typed names/models are matched exactly, ignoring case; ambiguous models and
+unknown devices are rejected instead of falling back to the configured printer.
+The selected ID is used by AMS checks, queue submission/reconciliation, monitoring,
+cancellation and plate confirmation. A deleted printer never causes retargeting.
+
+Text commands remain available but now require the printer: `!print Bambi` plus
+the attachment, `!status Bambi`, `!queue Bambi`, `!cancel Bambi 2`,
+`!clearplate Bambi`. Names containing spaces should be quoted. Polish aliases work.
+
+On startup the bot syncs its seven commands to that forum's guild only; no global
+registration and no changes to commands belonging to other bots. Missing Discord
+authorization prevents the deployment-ready marker; verify application-command
+authorization and forum access if startup reports a sync failure.
+
+Old requests/jobs without a printer ID are pinned to the previous `PRINTER_ID`
+and labelled with its actual name/model. They are never silently moved. To change
+a pending request's target, reject it and submit a new request with the right
+printer. Only select a printer compatible with the sliced .gcode.3mf file.
+
+Slash submissions attach the original file to the public request card, preserving
+a durable source for URL refresh after the interaction token expires. This is
+subject to the bot's Discord attachment limit; larger files can use the text path.
+Command replies are private for slash invocations; the shared job card remains public.
 
 ## Behavior
 
@@ -33,11 +65,12 @@ This release preserves `!print`, `!queue`, `!cancel`, `!status`, `!printers`,
 - `!clearplate` retains the narrower original operator scope (SUPERUSER_IDS or
   APPROVER_ID), requires a physical plate check, and rejects running/paused/offline
   states. It can allow Bambuddy to start the next print; it is never automatic.
-- No `.env` changes, new dependency, Discord OAuth scope, or database migration.
+- No `.env` changes or new dependency. Existing runtime records acquire explicit
+  printer metadata; their original IDs, decisions and queue state are retained.
 
 ## Verification
 
-Run `python -m unittest -v test_bot` with requirements installed. Tests mock all
+Run `python -m unittest -v test_bot test_printers` with requirements installed. Tests mock all
 external calls and use temporary state files; never run `bot.py` as a test with
 the production token. Only one service instance may use these JSON registries.
 

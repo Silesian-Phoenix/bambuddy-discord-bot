@@ -2,6 +2,7 @@
 from pathlib import Path
 from copy import deepcopy
 import storage
+from printers import job_printer
 
 JOBS_FILE = Path(__file__).parent / "jobs.json"
 _registry: dict[str, dict] = {}
@@ -40,7 +41,8 @@ def key_for_queue_item(item):
         return matches[0]
     fid = str(item.get("library_file_id") or item.get("file_id") or "")
     matches = [k for k,j in _registry.items() if not j.get("queue_id")
-        and str(j.get("file_id", k)) == fid and not j.get("notified_finish")]
+        and str(j.get("file_id", k)) == fid and not j.get("notified_finish")
+        and job_printer(j) == str(item.get("printer_id"))]
     return matches[0] if len(matches) == 1 else None
 
 
@@ -55,6 +57,7 @@ def bind_legacy(key, items):
     if not job or job.get("queue_id") or job.get("notified_finish"):
         return job
     matches = [i for i in items if str(i.get("library_file_id")) == str(job.get("file_id", key))
+        and str(i.get("printer_id")) == job_printer(job)
         and i.get("status") in ("pending", "printing")]
     if len(matches) == 1:
         job.update(queue_id=str(matches[0]["id"]), file_id=str(job.get("file_id", key)))

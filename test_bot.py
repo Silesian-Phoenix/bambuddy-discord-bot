@@ -28,7 +28,7 @@ def request(mid=123):
 
 
 def client():
-    return NS(get_queue=AsyncMock(return_value=[]),
+    return NS(get_printers=AsyncMock(return_value=[dict(id=1,name="Wersow",model="A1")]),get_queue=AsyncMock(return_value=[]),
         upload_file=AsyncMock(return_value={"id": 7}),
         get_or_create_folder=AsyncMock(return_value="8"),
         get_ams_filaments=AsyncMock(return_value=[dict(slot_idx=0, type="PLA", color="FFFFFF")]),
@@ -41,7 +41,7 @@ class RegistryTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.patches = [patch.object(ar,"APPROVALS_FILE",Path(self.tmp.name)/"approvals.json"),
-            patch.object(jr,"JOBS_FILE",Path(self.tmp.name)/"jobs.json")]
+            patch.object(jr,"JOBS_FILE",Path(self.tmp.name)/"jobs.json"),patch.object(config,"PRINTER_ID","1")]
         for p in self.patches:
             p.start(); self.addCleanup(p.stop)
         ar.load(); jr.load()
@@ -77,12 +77,12 @@ class RegistryTests(unittest.TestCase):
 
     def test_legacy_ambiguity_does_not_bind(self):
         jr.put("7",dict(filename="same.gcode.3mf",notified_finish=False))
-        items=[dict(id=10,library_file_id=7,status="pending"),dict(id=11,library_file_id=7,status="printing")]
+        items=[dict(id=10,library_file_id=7,printer_id=1,status="pending"),dict(id=11,library_file_id=7,printer_id=1,status="printing")]
         self.assertNotIn("queue_id",jr.bind_legacy("7",items))
 
     def test_legacy_unique_active_id_binds(self):
         jr.put("7",dict(notified_finish=False))
-        job=jr.bind_legacy("7",[dict(id=10,library_file_id=7,status="printing")])
+        job=jr.bind_legacy("7",[dict(id=10,library_file_id=7,printer_id=1,status="printing")])
         self.assertEqual(job["queue_id"],"10")
 
 
@@ -124,6 +124,8 @@ class StateTests(unittest.TestCase):
 class PipelineTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        network=patch("aiohttp.ClientSession._request",side_effect=AssertionError("Unexpected network in offline test"))
+        network.start();self.addCleanup(network.stop)
         for p in [patch.object(ar,"APPROVALS_FILE",Path(self.tmp.name)/"a.json"),
                   patch.object(jr,"JOBS_FILE",Path(self.tmp.name)/"j.json"),patch.object(config,"PRINTER_ID","1")]:
             p.start();self.addCleanup(p.stop)
@@ -284,7 +286,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancel_does_not_stop_started_print(self):
         api=NS(get_queue_item=AsyncMock(return_value=dict(id=9,status="printing",printer_id="1")),cancel_queue_item=AsyncMock())
-        view=ConfirmAction(NS(bambuddy=api),31,20,"cancel","9")
+        view=ConfirmAction(NS(bambuddy=api),31,20,"cancel","9",printer_id="1")
         member=NS(id=31,roles=[NS(id=5)],bot=False)
         interaction=NS(user=member,guild_id=20,guild=NS(fetch_member=AsyncMock(return_value=member)),
             response=NS(defer=AsyncMock()),followup=NS(send=AsyncMock()))
@@ -294,7 +296,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_plate_rechecks_state_before_command(self):
         api=NS(get_printer_status=AsyncMock(return_value={"state":"RUNNING"}),clear_plate=AsyncMock())
-        view=ConfirmAction(NS(bambuddy=api),31,20,"plate")
+        view=ConfirmAction(NS(bambuddy=api),31,20,"plate",printer_id="1")
         member=NS(id=31)
         interaction=NS(user=member,guild_id=20,guild=NS(fetch_member=AsyncMock(return_value=member)),
             response=NS(defer=AsyncMock()),followup=NS(send=AsyncMock()))

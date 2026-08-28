@@ -9,15 +9,17 @@ import job_registry
 import maintenance
 from cards import safe, duration
 from permissions import can_approve, can_clear_plate
+from printers import printer_autocomplete, label
 
 log = logging.getLogger("bambuddy-bot")
 
 
 class ConfirmAction(discord.ui.View):
-    def __init__(self, cog, user_id, guild_id, action, item_id=None):
+    def __init__(self, cog, user_id, guild_id, action, item_id=None, *, printer_id):
         super().__init__(timeout=60)
         self.cog, self.user_id, self.guild_id = cog, user_id, guild_id
         self.action, self.item_id = action, item_id
+        self.printer_id = str(printer_id)
         self._lock = asyncio.Lock()
         self.used = False
         self.message = None
@@ -54,12 +56,12 @@ class ConfirmAction(discord.ui.View):
                     if not can_clear_plate(member):
                         await interaction.followup.send("Nie masz uprawnień operatora.", ephemeral=True)
                         return
-                    status = await self.cog.bambuddy.get_printer_status(config.PRINTER_ID)
+                    status = await self.cog.bambuddy.get_printer_status(self.printer_id)
                     if status.get("connected") is False or str(status.get("state", "")).lower() not in ("idle", "finish", "finished", "completed"):
                         await interaction.followup.send("Stan drukarki nie pozwala bezpiecznie potwierdzić pustej płyty.", ephemeral=True)
                         return
                     self.used = True  # No automatic repeat after an ambiguous response.
-                    await self.cog.bambuddy.clear_plate(config.PRINTER_ID)
+                    await self.cog.bambuddy.clear_plate(self.printer_id)
                     text = "Potwierdzono opróżnienie płyty. Bambuddy może uruchomić kolejne zadanie."
                 else:
                     item = await self.cog.bambuddy.get_queue_item(self.item_id)
@@ -67,7 +69,7 @@ class ConfirmAction(discord.ui.View):
                     if not (can_approve(member) or (job and job["user_id"] == member.id)):
                         await interaction.followup.send("Możesz anulować tylko własne zadanie.", ephemeral=True)
                         return
-                    if item.get("status") != "pending" or str(item.get("printer_id")) != str(config.PRINTER_ID):
+                    if item.get("status") != "pending" or str(item.get("printer_id")) != self.printer_id:
                         await interaction.followup.send("Zadanie nie oczekuje już w tej kolejce. Nie przerwano druku.", ephemeral=True)
                         return
                     self.used = True
@@ -91,12 +93,16 @@ class CommandsCog(commands.Cog):
     def bambuddy(self):
         return self.bot.bambuddy
 
-    @commands.command(name="queue", aliases=["kolejka"], help="Pokaż zadania oczekujące na wydruk.")
+    @commands.hybrid_command(name="kolejka", aliases=["queue"], description="Pokaż kolejkę wybranej drukarki.")
+    @discord.app_commands.autocomplete(drukarka=printer_autocomplete)
     @commands.guild_only()
-    async def show_queue(self, ctx):
-        queue = await self.bambuddy.get_queue(config.PRINTER_ID)
+    async def show_queue(self, ctx, drukarka: str):
+        if ctx.interaction:
+            await ctx.defer(ephemeral=True)
+        printer = await self.bot.printers.resolve(drukarka)
+        queue = await self.bambuddy.get_queue(str(printer["id"]))
         if not queue:
-            await ctx.send("Kolejka jest pusta. Dołącz plik `.gcode.3mf` do wiadomości `!print` w wątku wydruku.")
+            await ctx.send(f"Kolejka {safe(label(printer))} jest pusta. Użyj /drukuj z wyborem drukarki i pliku.")
             return
         for offset in range(0, len(queue), 10):
             lines = []
@@ -105,32 +111,41 @@ class CommandsCog(commands.Cog):
                 who = f"<@{job['user_id']}>" if job else "spoza bota"
                 name = safe(item.get("library_file_name") or item.get("archive_name") or "Wydruk", 130)
                 lines.append(f"**{index}.** {name} — {who} · ID {item['id']}")
-            await ctx.send(embed=discord.Embed(title=f"🖨️ Kolejka · {len(queue)} zadań",
+            await ctx.send(embed=discord.Embed(title=f"🖨️ {safe(label(printer),150)} · {len(queue)} zadań",
                 description="\n".join(lines), color=0x5865F2))
 
-    @commands.command(name="cancel", aliases=["anuluj"], help="Anuluj pozycję z kolejki, np. !cancel 2.")
+    @commands.hybrid_command(name="anuluj", aliases=["cancel"], description="Anuluj oczekującą pozycję w kolejce wybranej drukarki.")
+    @discord.app_commands.autocomplete(drukarka=printer_autocomplete)
     @commands.guild_only()
-    async def cancel_print(self, ctx, position: int = 0):
-        queue = await self.bambuddy.get_queue(config.PRINTER_ID)
+    async def cancel_print(self, ctx, drukarka: str, pozycja: int):
+        if ctx.interaction:
+            await ctx.defer(ephemeral=True)
+        printer = await self.bot.printers.resolve(drukarka)
+        queue = await self.bambuddy.get_queue(str(printer["id"]))
+        position = pozycja
         if not 1 <= position <= len(queue):
-            await ctx.send("Podaj aktualną pozycję zadania, np. `!cancel 2`. Listę pokaże `!queue`.")
+            await ctx.send("Podaj aktualną pozycję zadania. Listę pokaże /kolejka z wyborem drukarki.")
             return
         item = queue[position-1]
         job = job_registry.get_for_queue_item(item)
         if not (can_approve(ctx.author) or (job and job["user_id"] == ctx.author.id)):
             await ctx.send("Możesz anulować tylko własne zadanie, chyba że jesteś opiekunem.")
             return
-        view = ConfirmAction(self, ctx.author.id, ctx.guild.id, "cancel", str(item["id"]))
-        view.message = await ctx.send(f"Anulować **{safe(item.get('library_file_name') or 'wydruk')}** (ID {item['id']})? Potwierdzenie ważne 60 sekund.", view=view)
+        view = ConfirmAction(self, ctx.author.id, ctx.guild.id, "cancel", str(item["id"]), printer_id=printer["id"])
+        view.message = await ctx.send(f"Drukarka: **{safe(label(printer))}**. Anulować **{safe(item.get('library_file_name') or 'wydruk')}** (ID {item['id']})? Potwierdzenie ważne 60 sekund.", view=view)
 
-    @commands.command(name="status", help="Pokaż aktualny stan drukarki.")
+    @commands.hybrid_command(name="status", description="Pokaż stan wybranej drukarki.")
+    @discord.app_commands.autocomplete(drukarka=printer_autocomplete)
     @commands.guild_only()
-    async def printer_status(self, ctx):
-        status = await self.bambuddy.get_printer_status(config.PRINTER_ID)
+    async def printer_status(self, ctx, drukarka: str):
+        if ctx.interaction:
+            await ctx.defer(ephemeral=True)
+        printer = await self.bot.printers.resolve(drukarka)
+        status = await self.bambuddy.get_printer_status(str(printer["id"]))
         state = str(status.get("state", "unknown")).lower()
         labels = {"running":"Drukowanie", "printing":"Drukowanie", "pause":"Pauza", "paused":"Pauza",
             "finish":"Zakończony", "idle":"Bezczynna", "failed":"Błąd", "offline":"Offline"}
-        embed = discord.Embed(title="🖨️ Stan drukarki", color=0x5865F2)
+        embed = discord.Embed(title=f"🖨️ {safe(label(printer),200)}", color=0x5865F2)
         embed.add_field(name="Stan", value=labels.get(state, safe(state)))
         if status.get("current_print"):
             embed.add_field(name="Plik", value=safe(status["current_print"], 250), inline=False)
@@ -142,25 +157,33 @@ class CommandsCog(commands.Cog):
             embed.add_field(name="Pozostało około", value=duration(status["remaining_time"]))
         await ctx.send(embed=embed)
 
-    @commands.command(name="printers", aliases=["drukarki"], help="Lista drukarek w Bambuddy.")
+    @commands.hybrid_command(name="drukarki", aliases=["printers"], description="Lista nazw i modeli drukarek w Bambuddy.")
     @commands.guild_only()
     async def list_printers(self, ctx):
+        if ctx.interaction:
+            await ctx.defer(ephemeral=True)
         printers = await self.bambuddy.get_printers()
         lines = [f"{safe(p.get('name', 'Drukarka'))} · {safe(p.get('model', ''))} · ID {p['id']}" for p in printers]
         await ctx.send(embed=discord.Embed(title="Drukarki", description=("\n".join(lines) or "Brak drukarek")[:4000], color=0x5865F2))
 
-    @commands.command(name="clearplate", help="Operator: potwierdź fizyczne opróżnienie płyty.")
+    @commands.hybrid_command(name="plyta", aliases=["clearplate"], description="Operator: potwierdź opróżnienie płyty wybranej drukarki.")
+    @discord.app_commands.autocomplete(drukarka=printer_autocomplete)
     @commands.guild_only()
-    async def clear_plate(self, ctx):
+    async def clear_plate(self, ctx, drukarka: str):
+        if ctx.interaction:
+            await ctx.defer(ephemeral=True)
         if not can_clear_plate(ctx.author):
             await ctx.send("Potwierdzenie pustej płyty jest dostępne wyłącznie operatorom.")
             return
-        view = ConfirmAction(self, ctx.author.id, ctx.guild.id, "plate")
-        view.message = await ctx.send("**Najpierw fizycznie usuń wydruk i sprawdź płytę.** Potwierdzenie może pozwolić Bambuddy uruchomić kolejne zadanie. Ważne 60 sekund.", view=view)
+        printer = await self.bot.printers.resolve(drukarka)
+        view = ConfirmAction(self, ctx.author.id, ctx.guild.id, "plate", printer_id=printer["id"])
+        view.message = await ctx.send(f"Drukarka: **{safe(label(printer))}**. **Najpierw fizycznie usuń wydruk i sprawdź płytę.** Potwierdzenie może uruchomić kolejne zadanie. Ważne 60 sekund.", view=view)
 
-    @commands.command(name="pingbuddy", help="Sprawdź połączenie z Bambuddy.")
+    @commands.hybrid_command(name="pingbuddy", description="Sprawdź połączenie z Bambuddy.")
     @commands.guild_only()
     async def ping_bambuddy(self, ctx):
+        if ctx.interaction:
+            await ctx.defer(ephemeral=True)
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
             async with session.get(f"{config.BAMBUDDY_URL}/health", headers={"X-API-Key": config.BAMBUDDY_API_KEY}) as response:
                 await ctx.send("✅ Bambuddy odpowiada." if response.status < 300 else f"⚠️ Bambuddy zwróciło HTTP {response.status}.")

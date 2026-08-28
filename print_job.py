@@ -11,6 +11,7 @@ import job_registry
 import config
 from cards import job_card
 from utils import download_url, build_ams_mapping
+from printers import job_printer, select
 
 log = logging.getLogger("bambuddy-bot")
 
@@ -59,7 +60,7 @@ def store_queued(request, item):
     qid = item.get("id")
     if qid is None:
         raise ValueError("Queue response missing ID")
-    if str(item.get("printer_id")) != str(config.PRINTER_ID) or str(item.get("library_file_id")) != str(request["file_id"]):
+    if str(item.get("printer_id")) != job_printer(request) or str(item.get("library_file_id")) != str(request["file_id"]):
         raise ValueError("Queue response identity mismatch")
     # Do not copy signed attachment URLs into the job history.
     job = {k: v for k, v in request.items() if k not in
@@ -81,10 +82,10 @@ async def reconcile(bambuddy, request):
         return existing
     if "queue_baseline" not in request or not request.get("file_id"):
         return None
-    items = await bambuddy.get_queue(config.PRINTER_ID, status=None)
+    items = await bambuddy.get_queue(job_printer(request), status=None)
     matches = [i for i in items if str(i["id"]) not in request["queue_baseline"]
         and str(i.get("library_file_id")) == str(request["file_id"])
-        and str(i.get("printer_id")) == str(config.PRINTER_ID)]
+        and str(i.get("printer_id")) == job_printer(request)]
     if len(matches) == 1:
         return store_queued(request, matches[0])
     return None
@@ -106,6 +107,12 @@ async def run(bambuddy, request, thread, message, confirm_filament=False):
         return "uncertain"
 
     previous_fingerprint = request.get("ams_fingerprint") if confirm_filament else None
+    try:
+        printer = select(await bambuddy.get_printers(), job_printer(request))
+    except Exception:
+        await fail(message, request, "Wybrana drukarka jest niedostępna lub została usunięta z Bambuddy. Nie przełączam zadania na inne urządzenie.")
+        return "retry"
+    remember(request, printer_id=str(printer["id"]), printer_name=printer.get("name"), printer_model=printer.get("model"))
     remember(request, state="processing", detail=None)
     await edit_card(message, request, "Pobieranie pliku i sprawdzanie AMS…")
     if not request.get("file_id"):
@@ -126,10 +133,15 @@ async def run(bambuddy, request, thread, message, confirm_filament=False):
             return "retry"
 
     try:
-        slots = await bambuddy.get_ams_filaments(config.PRINTER_ID)
+        slots = await bambuddy.get_ams_filaments(job_printer(request))
         required = await bambuddy.get_file_filaments(request["file_id"])
         if not slots or not required:
             raise ValueError("No verifiable filament data")
+        missing = sorted({r.get("type", "").upper() for r in required if r.get("type") and
+            r["type"].strip().casefold() not in {s.get("type", "").strip().casefold() for s in slots}})
+        if missing:
+            await fail(message, request, f"Na drukarce {request['printer_name']} brakuje w AMS: {', '.join(missing)}. Plik nie trafił do kolejki. Uzupełnij materiał albo odrzuć zgłoszenie i wybierz inną zgodną drukarkę.")
+            return "retry"
         mapping, text, changed, fingerprint = mapping_details(required, slots)
         remember(request, ams_text=text, ams_fingerprint=fingerprint)
     except Exception as exc:
@@ -142,14 +154,14 @@ async def run(bambuddy, request, thread, message, confirm_filament=False):
         return "needs_filament_confirmation"
 
     try:
-        items = await bambuddy.get_queue(config.PRINTER_ID, status=None)
+        items = await bambuddy.get_queue(job_printer(request), status=None)
         remember(request, queue_baseline=[str(i["id"]) for i in items], state="queue_submitting")
     except Exception as exc:
         log.warning("Could not persist queue intent: %s", type(exc).__name__)
         await fail(message, request, "Nie udało się przygotować bezpiecznego zapisu kolejki. Nic nie wysłano; możesz ponowić.")
         return "retry"
     try:
-        item = await bambuddy.add_to_queue(config.PRINTER_ID, request["file_id"],
+        item = await bambuddy.add_to_queue(job_printer(request), request["file_id"],
             request["filename"], ams_mapping=mapping)
         job = store_queued(request, item)
     except Exception as exc:

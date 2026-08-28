@@ -7,6 +7,7 @@ import config
 import job_registry
 import maintenance
 from cards import job_card
+from printers import job_printer
 
 log = logging.getLogger("bambuddy-bot")
 TERMINAL = {"completed", "failed", "cancelled", "skipped"}
@@ -64,27 +65,32 @@ class MonitorCog(commands.Cog):
         jobs = {k:j for k,j in job_registry.all_jobs().items() if not j.get("notified_finish")}
         if not jobs:
             return
-        try:
-            telemetry = await self.bot.bambuddy.get_printer_status(config.PRINTER_ID)
-        except Exception:
-            telemetry = None
-        try:
-            pending = await self.bot.bambuddy.get_queue(config.PRINTER_ID)
-            positions = {str(i["id"]): n for n,i in enumerate(pending, 1)}
-        except Exception:
-            positions = {}
-        legacy_items = None
+        devices = {}
+        for pid in {job_printer(j) for j in jobs.values()}:
+            try:
+                telemetry = await self.bot.bambuddy.get_printer_status(pid)
+            except Exception:
+                telemetry = None
+            try:
+                pending = await self.bot.bambuddy.get_queue(pid)
+                positions = {str(i["id"]): n for n,i in enumerate(pending, 1)}
+            except Exception:
+                positions = {}
+            devices[pid] = (telemetry, positions)
+        legacy_items = {}
         for key, job in jobs.items():
             try:
+                pid = job_printer(job)
+                telemetry, positions = devices[pid]
                 if not job.get("queue_id"):
-                    if legacy_items is None:
-                        legacy_items = await self.bot.bambuddy.get_queue(config.PRINTER_ID, status=None)
-                    job = job_registry.bind_legacy(key, legacy_items)
+                    if pid not in legacy_items:
+                        legacy_items[pid] = await self.bot.bambuddy.get_queue(pid, status=None)
+                    job = job_registry.bind_legacy(key, legacy_items[pid])
                     if not job.get("queue_id"):
                         continue  # No guessing by filename, even for old jobs.
                 try:
                     item = await self.bot.bambuddy.get_queue_item(job["queue_id"])
-                    if str(item.get("id")) != str(job["queue_id"]):
+                    if str(item.get("id")) != str(job["queue_id"]) or str(item.get("printer_id")) != pid:
                         raise ValueError("Unexpected queue identity")
                     state = display_state(item, telemetry)
                 except Exception:

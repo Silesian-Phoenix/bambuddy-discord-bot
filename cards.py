@@ -38,7 +38,10 @@ def job_card(job, state=None, detail=None, telemetry=None):
     if detail:
         embed.description += "\n\n" + safe(detail, 1400)
     embed.add_field(name="Zgłaszający", value=f"<@{int(job['user_id'])}>")
-    embed.add_field(name="Drukarka", value=safe(job.get("printer_name") or "Bambu Lab"))
+    name = job.get("printer_name") or (f"Drukarka #{job['printer_id']}" if job.get("printer_id") else "Starsze zgłoszenie — drukarka z konfiguracji")
+    if job.get("printer_model"):
+        name += f" ({job['printer_model']})"
+    embed.add_field(name="Drukarka", value=safe(name))
     if job.get("position") is not None and state == "queued":
         embed.add_field(name="Pozycja w kolejce", value=str(job["position"]))
     if job.get("size_bytes") is not None:
