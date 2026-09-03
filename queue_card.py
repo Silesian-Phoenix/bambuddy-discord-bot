@@ -4,6 +4,7 @@ import time
 
 from cards import safe, duration
 from job_details import timestamp
+import user_mapping
 
 
 def number(value):
@@ -31,7 +32,12 @@ def current_activity(status):
                          if isinstance(status.get(key), str) and status[key].strip()), "Nazwa pliku niedostępna")
         lines = [heading, safe(filename, 250)]
         if "system_username" in status:
-            lines.append("Użytkownik Bambuddy: " + safe(status["system_username"] or "autor nieznany", 80))
+            username = status["system_username"] or "autor nieznany"
+            mapped = user_mapping.discord_id(username)
+            if mapped:
+                lines.append(f"**Użytkownik:** <@{mapped}> · Bambuddy: " + safe(username, 80))
+            else:
+                lines.append("**Użytkownik:** " + safe(username, 80))
         progress = number(status.get("progress"))
         remaining = number(status.get("remaining_time"))
         details = []

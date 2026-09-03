@@ -112,6 +112,8 @@ async def on_command_error(ctx, error):
         await ctx.send("Nieprawidłowe argumenty. Sprawdź `!help`.")
     elif isinstance(error, commands.NoPrivateMessage):
         await ctx.send("Użyj tej komendy na serwerze Discord.")
+    elif isinstance(error, commands.MissingPermissions):
+        await ctx.send("Ta komenda wymaga uprawnienia „Zarządzanie serwerem”.", ephemeral=bool(ctx.interaction))
     else:
         log.error("Command failed: %s", type(getattr(error, 'original', error)).__name__)
         await ctx.send("Nie udało się zakończyć operacji. Sprawdź kartę zgłoszenia i stan w Bambuddy przed ponownym wysłaniem pliku.")

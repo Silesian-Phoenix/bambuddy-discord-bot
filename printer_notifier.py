@@ -15,6 +15,7 @@ import discord
 
 import maintenance
 import storage
+import user_mapping
 from cards import safe
 from notification_relay import NotificationRelay
 
@@ -56,10 +57,20 @@ def printer_embed(payload, key):
               'printer_online':('Drukarka online',0x57A64E)}
     title,color = titles[payload['event']]
     filename = re.sub(r'(\.gcode\.3mf|\.3mf|\.gcode)$','',str(payload.get('filename','')),flags=re.I).replace('_',' ')
-    lines = [safe(payload.get('printer','Drukarka'),100) + (': '+safe(filename,240) if filename else '')]
+    printer = safe(payload.get('printer','Drukarka'),100)
+    lines = [f'**Drukarka:** **{printer}**']
+    if filename:
+        lines.append('**Plik:** '+safe(filename,240))
     for key_name,label in (('remaining_time','Szacowany czas'),('duration','Czas'),
-                           ('filament','Filament'),('username','Użytkownik Bambuddy'),('reason','Powód'),('error_detail','Szczegóły')):
-        if payload.get(key_name):lines.append(label+': '+safe(payload[key_name],600))
+                           ('filament','Filament'),('reason','Powód'),('error_detail','Szczegóły')):
+        if payload.get(key_name):lines.append(f'**{label}:** '+safe(payload[key_name],600))
+    username = payload.get('username')
+    if username:
+        mapped = user_mapping.discord_id(username)
+        if mapped:
+            lines.append(f'**Użytkownik:** <@{mapped}> · Bambuddy: '+safe(username,100))
+        else:
+            lines.append('**Użytkownik:** '+safe(username,100))
     if payload['event'] in ('printer_error','printer_online','printer_offline'):
         lines.append(safe(payload.get('message',''),500))
     e = discord.Embed(title=title,description='\n'.join(lines)[:3500],color=color)
@@ -394,18 +405,18 @@ class Delivery(NotificationRelay):
             fresh = 0 <= now-(epoch(payload.get('timestamp')) or 0) < 120
             if archived:
                 payload['image'] = base64.b64encode(archived).decode()
-                payload['photo_note'] = 'Zdjęcie końcowe z archiwum Bambuddy'
+                payload['photo_note'] = 'Zdjęcie archiwalne'
             elif fresh and now-self.last_photo.get(pid,0) >= 30:
                 self.last_photo[pid] = now
                 try:
                     data = await self.api.snapshot(pid)
                     payload['image'] = base64.b64encode(data).decode()
-                    payload['photo_note'] = 'Bieżące zdjęcie stołu z chwili wysyłki, nie archiwalne.'
+                    payload['photo_note'] = 'Zdjęcie bieżące'
                 except Exception as exc:
                     log.warning('Notifier snapshot unavailable: printer=%s error=%s',pid,type(exc).__name__)
-                    payload['photo_note'] = 'Zdjęcie niedostępne — powiadomienie tekstowe pozostaje ważne.'
+                    payload['photo_note'] = 'Bez zdjęcia'
             else:
-                payload['photo_note'] = 'Bez zdjęcia: zdarzenie historyczne lub limit częstotliwości zdjęć.'
+                payload['photo_note'] = 'Bez zdjęcia'
         await super().deliver(key, record)
 
 

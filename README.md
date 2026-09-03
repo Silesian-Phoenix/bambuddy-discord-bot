@@ -198,6 +198,26 @@ recent events may get a clearly labeled **current** camera snapshot; photos are
 best-effort, max 2 MB and at most one live capture per printer per 30 seconds.
 No camera stream or lights are controlled. Missing photo never blocks text.
 
+Notification cards use short photo labels (`Zdjęcie bieżące`, `Zdjęcie archiwalne`
+or `Bez zdjęcia`) and bold field labels. A local `user_mappings.json` file maps a
+Bambuddy login to a stable Discord user ID. The bot reloads valid file changes
+without a restart and uses the identity in notifications and `/kolejka`. It never
+pings the mapped account. Example:
+
+```json
+{
+  "ajalowiecki": "123456789012345678"
+}
+```
+
+Administrators with Discord's **Manage Server** permission can manage the same
+file using `/powiaz konto_bambuddy osoba`, `/rozlacz konto_bambuddy` and
+`/powiazania`. The mapping changes display only; it grants no approval, queue or
+printer-control permissions. The file is local runtime state, ignored by Git and
+must not be replaced with a symlink. Invalid manual JSON is ignored for delivery:
+notifications retain the Bambuddy login and a sanitized warning is written to the
+service log.
+
 Polling waits 15 seconds after each pass; request/delivery time can add latency.
 Offline/online requires two successful API samples with changed `connected` value.
 An API timeout is **not** evidence that a printer is offline. First startup creates

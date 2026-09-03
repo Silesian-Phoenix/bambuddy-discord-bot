@@ -116,12 +116,21 @@ class DetectionTests(unittest.TestCase):
         s=state();sample(s);r=row();r['started_at']=pn.iso(900)
         pn.history_events(s,[r],1300);p=next(iter(s['events'].values()))['payload']
         p['username']='@everyone'
-        e=pn.printer_embed(p,'x'*64)
+        with patch.object(pn.user_mapping,'discord_id',return_value=None):e=pn.printer_embed(p,'x'*64)
         self.assertEqual(e.title,'Druk zakończony')
-        self.assertIn('Czas: 2h 43m',e.description)
-        self.assertIn('Filament: 57.5 g',e.description)
+        self.assertIn('**Drukarka:** **Bambi**',e.description)
+        self.assertIn('**Czas:** 2h 43m',e.description)
+        self.assertIn('**Filament:** 57.5 g',e.description)
         self.assertNotIn('@everyone',e.description)
         self.assertIn('Z-axis pulley PET',e.description)
+
+    def test_embed_uses_mapped_discord_identity_without_ping(self):
+        payload=dict(event='print_start',printer='Bambi',filename='part.gcode.3mf',
+                     username='alice',timestamp=pn.iso(1100),photo_note='Zdjęcie bieżące')
+        with patch.object(pn.user_mapping,'discord_id',return_value=123456789):
+            embed=pn.printer_embed(payload,'x'*64)
+        self.assertIn('**Użytkownik:** <@123456789> · Bambuddy: alice',embed.description)
+        self.assertEqual(embed.footer.text,'Zdjęcie bieżące • zdarzenie '+'x'*20)
 
     def test_missing_duration_is_not_zero_or_crash(self):
         self.assertEqual(pn.time_text(None),'brak danych')
@@ -196,7 +205,7 @@ class PhotoTests(unittest.IsolatedAsyncioTestCase):
         record=dict(state='pending',payload=dict(event='print_complete',timestamp=pn.iso(pn.time.time()),printer_id='4'))
         with patch.object(pn.NotificationRelay,'deliver',new_callable=AsyncMock) as deliver:
             await d.deliver('x',record)
-        self.assertIn('niedostępne',deliver.await_args.args[1]['payload']['photo_note'])
+        self.assertEqual(deliver.await_args.args[1]['payload']['photo_note'],'Bez zdjęcia')
 
     async def test_historical_event_does_not_use_current_camera(self):
         api=NS(snapshot=AsyncMock(),finish_photo=AsyncMock(return_value=None))

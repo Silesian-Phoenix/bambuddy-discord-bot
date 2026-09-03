@@ -7,6 +7,7 @@ from discord.ext import commands
 import config
 import job_registry
 import maintenance
+import user_mapping
 from cards import safe, duration
 from permissions import can_approve, can_clear_plate
 from printers import printer_autocomplete, label
@@ -149,8 +150,11 @@ class CommandsCog(commands.Cog):
             lines = []
             for index, item in enumerate((queue or [])[offset:offset+10], offset+1):
                 job = job_registry.get_for_queue_item(item)
+                username = item.get('created_by_username') or 'autor nieznany'
+                mapped = user_mapping.discord_id(username)
                 who = (f"bot Discord · <@{job['user_id']}>" if job else
-                       f"spoza bota · Bambuddy: {safe(item.get('created_by_username') or 'autor nieznany', 60)}")
+                       (f"spoza bota · <@{mapped}> · Bambuddy: {safe(username,60)}" if mapped else
+                        f"spoza bota · Bambuddy: {safe(username,60)}"))
                 name = safe(item.get("library_file_name") or item.get("archive_name") or "Wydruk", 130)
                 lines.append(f"**{index}.** {name} — {who} · ID {item['id']}")
             if queue is None:

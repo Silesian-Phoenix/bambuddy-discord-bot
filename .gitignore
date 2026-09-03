@@ -8,6 +8,8 @@ CLAUDE.md
 # Runtime state
 printer_notifications.json
 printer_notifications.json.*.tmp
+user_mappings.json
+user_mappings.json.*.tmp
 jobs.json
 approvals.json
 notification_outbox.json

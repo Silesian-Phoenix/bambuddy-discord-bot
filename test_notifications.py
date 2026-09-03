@@ -171,12 +171,26 @@ class QueueAuthorTests(unittest.IsolatedAsyncioTestCase):
                get_current_print_user=AsyncMock(return_value=dict(username="operator")))
         cog=CommandsCog(NS(bambuddy=api,printers=NS(resolve=AsyncMock(return_value=dict(id=3,name="Leosia")))))
         ctx=NS(interaction=None,send=AsyncMock())
-        with patch.object(CommandsCog.show_queue.callback.__globals__["job_registry"],"get_for_queue_item",return_value=None):
+        with patch.object(CommandsCog.show_queue.callback.__globals__["job_registry"],"get_for_queue_item",return_value=None), \
+             patch.object(CommandsCog.show_queue.callback.__globals__["user_mapping"],"discord_id",return_value=None):
             await CommandsCog.show_queue.callback(cog,ctx,"3")
         text=ctx.send.await_args.kwargs["embed"].description
         self.assertIn("spoza bota · Bambuddy:",text)
-        self.assertIn("Użytkownik Bambuddy: operator",text)
+        self.assertIn("**Użytkownik:** operator",text)
         self.assertNotIn("@everyone",text)
+
+    async def test_external_queue_uses_mapping_without_losing_bambuddy_login(self):
+        api=NS(get_queue=AsyncMock(return_value=[dict(id=9,library_file_name="part.3mf",created_by_username="alice")]),
+               get_printer_status=AsyncMock(return_value=dict(state="RUNNING",current_print="part",remaining_time=10)),
+               get_current_print_user=AsyncMock(return_value=dict(username="alice")))
+        cog=CommandsCog(NS(bambuddy=api,printers=NS(resolve=AsyncMock(return_value=dict(id=3,name="Leosia")))))
+        ctx=NS(interaction=None,send=AsyncMock())
+        with patch.object(CommandsCog.show_queue.callback.__globals__["job_registry"],"get_for_queue_item",return_value=None), \
+             patch.object(CommandsCog.show_queue.callback.__globals__["user_mapping"],"discord_id",return_value=123):
+            await CommandsCog.show_queue.callback(cog,ctx,"3")
+        text=ctx.send.await_args.kwargs["embed"].description
+        self.assertGreaterEqual(text.count("<@123>"),2)
+        self.assertIn("Bambuddy: alice",text)
 
 
 if __name__ == "__main__":unittest.main()
