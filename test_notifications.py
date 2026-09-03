@@ -133,6 +133,20 @@ class OutboxTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.box.data[key]["state"], "sent")
         self.assertEqual(self.box.data[key]["payload"], {"event":"print_start"})
         self.assertEqual(self.channel.send.await_args.kwargs["allowed_mentions"].to_dict()["parse"], [])
+        self.assertNotIn("content", self.channel.send.await_args.kwargs)
+
+    async def test_delivery_uses_only_explicit_content_and_mentions_policy(self):
+        key=await self.box.accept(nr.normalize(event()))
+        self.relay.message_content=lambda payload,event_key:"<@123>"
+        self.relay.allowed_mentions=lambda payload,event_key:discord.AllowedMentions(
+            everyone=False,roles=False,users=[discord.Object(id=123)],replied_user=False)
+        await self.relay.deliver(key,self.box.data[key])
+        options=self.channel.send.await_args.kwargs
+        self.assertEqual(options["content"],"<@123>")
+        policy=options["allowed_mentions"].to_dict()
+        self.assertEqual(policy.get("users"),[123])
+        self.assertNotIn("roles",policy)
+        self.assertNotIn("everyone",policy.get("parse",[]))
 
     async def test_failed_send_remains_durable_for_retry(self):
         key=await self.box.accept(nr.normalize(event()))

@@ -390,6 +390,20 @@ class Delivery(NotificationRelay):
     def build_embed(self,payload,key):
         return printer_embed(payload,key)
 
+    def mapped_user(self, payload):
+        return user_mapping.discord_id(payload.get('username'))
+
+    def message_content(self, payload, key):
+        mapped = self.mapped_user(payload)
+        return f'<@{mapped}>' if mapped else None
+
+    def allowed_mentions(self, payload, key):
+        mapped = self.mapped_user(payload)
+        if not mapped:
+            return discord.AllowedMentions.none()
+        return discord.AllowedMentions(everyone=False, roles=False,
+                                       users=[discord.Object(id=mapped)], replied_user=False)
+
     async def deliver(self, key, record):
         record = copy.deepcopy(record)
         payload = record['payload']

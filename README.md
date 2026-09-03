@@ -201,8 +201,9 @@ No camera stream or lights are controlled. Missing photo never blocks text.
 Notification cards use short photo labels (`Zdjęcie bieżące`, `Zdjęcie archiwalne`
 or `Bez zdjęcia`) and bold field labels. A local `user_mappings.json` file maps a
 Bambuddy login to a stable Discord user ID. The bot reloads valid file changes
-without a restart and uses the identity in notifications and `/kolejka`. It never
-pings the mapped account. Example:
+without a restart and uses the identity in notifications and `/kolejka`. Printer
+notifications ping only the mapped Discord user; role and `@everyone` mentions
+remain disabled. Example:
 
 ```json
 {

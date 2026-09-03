@@ -215,4 +215,23 @@ class PhotoTests(unittest.IsolatedAsyncioTestCase):
         api.snapshot.assert_not_awaited()
 
 
+class MentionTests(unittest.TestCase):
+    def setUp(self):
+        self.delivery=pn.Delivery(NS(),42,NS(),NS())
+
+    def test_mapped_user_gets_content_and_exact_user_allowlist(self):
+        payload={'username':'alice'}
+        with patch.object(pn.user_mapping,'discord_id',return_value=123):
+            self.assertEqual(self.delivery.message_content(payload,'key'),'<@123>')
+            policy=self.delivery.allowed_mentions(payload,'key').to_dict()
+        self.assertEqual(policy.get('users'),[123])
+        self.assertNotIn('roles',policy)
+        self.assertNotIn('everyone',policy.get('parse',[]))
+
+    def test_unmapped_user_has_no_ping(self):
+        with patch.object(pn.user_mapping,'discord_id',return_value=None):
+            self.assertIsNone(self.delivery.message_content({'username':'alice'},'key'))
+            self.assertEqual(self.delivery.allowed_mentions({'username':'alice'},'key').to_dict()['parse'],[])
+
+
 if __name__=='__main__':unittest.main()

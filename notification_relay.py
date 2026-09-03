@@ -196,7 +196,10 @@ class NotificationRelay:
                     return
         await self.outbox.update(key, state="sending", attempts=record.get("attempts", 0)+1)
         payload = record["payload"]
-        options = dict(embed=self.build_embed(payload, key), allowed_mentions=discord.AllowedMentions.none())
+        options = dict(embed=self.build_embed(payload, key), allowed_mentions=self.allowed_mentions(payload, key))
+        content = self.message_content(payload, key)
+        if content:
+            options["content"] = content
         photo = None
         if payload.get("image"):
             raw = base64.b64decode(payload["image"])
@@ -212,6 +215,12 @@ class NotificationRelay:
 
     def build_embed(self, payload, key):
         return event_embed(payload, key)
+
+    def message_content(self, payload, key):
+        return None
+
+    def allowed_mentions(self, payload, key):
+        return discord.AllowedMentions.none()
 
     async def mark_sent(self, key, message_id):
         # Retain the small deduplication record, not large photos or rendered text.
