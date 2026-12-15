@@ -84,6 +84,20 @@ def discord_id(username: str | None) -> int | None:
     return _mappings.get(key)
 
 
+def username_for(discord_user_id) -> str | None:
+    """Login Bambuddy powiązany z danym użytkownikiem Discorda (odwrotność discord_id)."""
+    try:
+        mappings = load()
+    except (OSError, ValueError, json.JSONDecodeError):
+        mappings = dict(_mappings)
+    try:
+        wanted = int(discord_user_id)
+    except (TypeError, ValueError):
+        return None
+    matches = sorted(name for name, did in mappings.items() if did == wanted)
+    return matches[0] if len(matches) == 1 else None
+
+
 def _write(values: dict[str, int]) -> None:
     if MAPPINGS_FILE.is_symlink():
         raise ValueError("Plik mapowań nie może być dowiązaniem.")

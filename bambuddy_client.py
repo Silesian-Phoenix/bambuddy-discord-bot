@@ -3,6 +3,17 @@ import aiohttp
 import aiofiles
 
 
+def file_form(content: bytes, filename: str) -> aiohttp.FormData:
+    """Multipart z nazwą pliku przekazaną dosłownie.
+
+    Domyślne quote_fields=True koduje nazwę procentowo, a Bambuddy zapisuje ją bez
+    dekodowania: „[Discord] 2_stanowisko” trafiało jako „%5BDiscord%5D%202_stanowisko”.
+    """
+    data = aiohttp.FormData(quote_fields=False)
+    data.add_field("file", content, filename=filename, content_type="application/octet-stream")
+    return data
+
+
 class BambuddyClient:
     """Thin async wrapper around the Bambuddy REST API."""
 
@@ -74,13 +85,7 @@ class BambuddyClient:
             url += f"?folder_id={folder_id}"
         async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=180)) as session:
             async with aiofiles.open(file_path, "rb") as f:
-                data = aiohttp.FormData()
-                data.add_field(
-                    "file",
-                    await f.read(),
-                    filename=filename,
-                    content_type="application/octet-stream",
-                )
+                data = file_form(await f.read(), filename)
                 async with session.post(url, data=data) as resp:
                     resp.raise_for_status()
                     return await resp.json()

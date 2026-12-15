@@ -160,6 +160,23 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.client.upload_file.assert_not_awaited();self.client.add_to_queue.assert_not_awaited()
         self.client.get_or_create_folder.assert_awaited_once()
 
+    async def test_upload_goes_to_author_folder(self):
+        with patch("user_mapping.username_for",return_value="mnowak"):
+            self.assertEqual(await self.run_job(),"queued")
+        self.client.get_or_create_folder.assert_awaited_once_with("mnowak")
+        self.assertEqual(jr.get(123)["folder_name"],"mnowak")
+
+    async def test_key_owner_login_wins_and_unmapped_uses_shared_folder(self):
+        author=client()
+        with patch("user_keys.client_for",return_value=(author,"kmichalik")),patch("user_mapping.username_for",return_value=None):
+            self.assertEqual(await self.run_job(),"queued")
+        self.client.get_or_create_folder.assert_awaited_once_with("kmichalik")
+
+    async def test_unmapped_author_uses_shared_discord_folder(self):
+        with patch("user_mapping.username_for",return_value=None):
+            self.assertEqual(await self.run_job(),"queued")
+        self.client.get_or_create_folder.assert_awaited_once_with(config.UPLOAD_FOLDER_NAME)
+
     async def test_without_author_key_service_client_is_used(self):
         self.assertEqual(await self.run_job(),"queued")
         self.client.upload_file.assert_awaited_once();self.client.add_to_queue.assert_awaited_once()
