@@ -28,6 +28,16 @@ class UserMappingTests(unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_text()), {"alice": "123456789"})
         self.assertEqual(mapping.discord_id("ALICE"), 123456789)
 
+    def test_username_for_is_reverse_lookup(self):
+        mapping.put("mnowak", 30)
+        mapping.put("kmichalik", 31)
+        self.assertEqual(mapping.username_for(30), "mnowak")
+        self.assertEqual(mapping.username_for("31"), "kmichalik")
+        self.assertIsNone(mapping.username_for(99))
+        self.assertIsNone(mapping.username_for(None))
+        mapping.put("drugie", 30)  # niejednoznaczne: dwa konta na jedną osobę
+        self.assertIsNone(mapping.username_for(30))
+
     def test_manual_file_change_is_reloaded_without_restart(self):
         self.path.write_text('{"alice":"111"}', encoding="utf-8")
         self.assertEqual(mapping.discord_id("alice"), 111)

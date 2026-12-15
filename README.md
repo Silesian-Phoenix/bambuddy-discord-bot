@@ -152,7 +152,7 @@ All commands use the `!` prefix.
 
 1. Create a **Forum** channel in your Discord server and set `FORUM_CHANNEL_ID` to its ID.
 2. Users open a thread describing their print, attach their `.gcode.3mf`, and send `!print`.
-3. The bot uploads every new file into the same root `Discord` folder in Bambuddy under the normalized name described in **Nazwy plików** below (legacy pending requests keep the old `[Discord] ` prefix). Move files manually later if needed. Queue submissions append at the back; they do not receive ASAP priority.
+3. **Katalogi:** bot wrzuca plik do katalogu w katalogu głównym biblioteki Bambuddy nazwanego loginem autora (np. `mnowak`). Login bierze z zarejestrowanego klucza (`/klucz_api`) albo z powiązania (`/powiaz`). Gdy katalogu nie ma, bot go tworzy. Osoby bez powiązania trafiają do wspólnego katalogu `Discord`. Plik dostaje nazwę opisaną w **Nazwy plików** poniżej (zgłoszenia sprzed zmiany zachowują prefiks `[Discord] `). Nazwa jest wysyłana dosłownie, bez kodowania `%XX`. Move files manually later if needed. Queue submissions append at the back; they do not receive ASAP priority.
 4. The submitter is pinged when their print starts and again when it finishes (or errors).
 
 ---

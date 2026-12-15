@@ -15,6 +15,7 @@ from printers import job_printer, select
 from color_names import color_description
 from job_details import discord_upload_name
 import user_keys
+import user_mapping
 
 log = logging.getLogger("bambuddy-bot")
 
@@ -42,6 +43,11 @@ async def attachment_url(thread, request):
             raise ValueError("Source attachment removed")
         return attachment.url
     return request["attachment_url"]  # compatibility with pre-upgrade requests
+
+
+def upload_folder(request, author_login=None):
+    """Katalog w bibliotece Bambuddy: login autora (np. `mnowak`), a bez powiązania wspólny `Discord`."""
+    return author_login or user_mapping.username_for(request.get("user_id")) or config.UPLOAD_FOLDER_NAME
 
 
 def mapping_details(required, slots):
@@ -128,14 +134,16 @@ async def run(bambuddy, request, thread, message, confirm_filament=False):
                 await download_url(url, path)
                 # Also applies to old pending requests that have not uploaded yet.
                 # Existing file_id values are reused; no old files are moved.
-                folder = await bambuddy.get_or_create_folder(config.UPLOAD_FOLDER_NAME)
+                # Każdy autor ma własny katalog w katalogu głównym biblioteki; bot tworzy go, gdy go brak.
+                folder_name = upload_folder(request, author_login)
+                folder = await bambuddy.get_or_create_folder(folder_name)
                 # New requests carry the validated policy name; legacy ones keep the old prefix.
                 library_filename = request.get("library_filename") or discord_upload_name(request["filename"])
                 uploaded = await author.upload_file(path, library_filename, folder_id=folder)
                 fid = uploaded.get("id") or uploaded.get("file_id")
                 if fid is None:
                     raise ValueError("Upload response missing ID")
-                remember(request, file_id=str(fid), folder_name=config.UPLOAD_FOLDER_NAME,
+                remember(request, file_id=str(fid), folder_name=folder_name,
                          library_filename=library_filename, source="discord",
                          bambuddy_author=author_login)
         except Exception as exc:
