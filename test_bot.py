@@ -14,6 +14,7 @@ import config
 import approval_registry as ar
 import job_registry as jr
 import print_job
+import user_keys
 from cards import job_card
 from permissions import can_approve, can_clear_plate
 from cogs.approvals import ApprovalsCog, ApprovalView
@@ -113,12 +114,15 @@ class StateTests(unittest.TestCase):
         self.assertIn("0%",str(embed.to_dict()))
         self.assertNotIn("http://",str(embed.to_dict()))
 
-    def test_approval_roles_do_not_gain_plate_permission(self):
+    def test_approval_roles_can_clear_plate(self):
         with patch.multiple(config,APPROVER_ROLE_IDS=[5],APPROVER_ID=6,SUPERUSER_IDS={7}):
             member=NS(id=8,roles=[NS(id=5)],bot=False)
-            self.assertTrue(can_approve(member));self.assertFalse(can_clear_plate(member))
-            self.assertTrue(can_clear_plate(NS(id=7)))
+            self.assertTrue(can_approve(member));self.assertTrue(can_clear_plate(member))
+            self.assertTrue(can_clear_plate(NS(id=7,roles=[],bot=False)))
             self.assertFalse(can_approve(NS(id=6,roles=[],bot=False)))
+            self.assertTrue(can_clear_plate(NS(id=6,roles=[],bot=False)))
+            self.assertFalse(can_clear_plate(NS(id=9,roles=[NS(id=1)],bot=False)))
+            self.assertFalse(can_clear_plate(NS(id=8,roles=[NS(id=5)],bot=True)))
 
 
 class PipelineTests(unittest.IsolatedAsyncioTestCase):
@@ -127,7 +131,8 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         network=patch("aiohttp.ClientSession._request",side_effect=AssertionError("Unexpected network in offline test"))
         network.start();self.addCleanup(network.stop)
         for p in [patch.object(ar,"APPROVALS_FILE",Path(self.tmp.name)/"a.json"),
-                  patch.object(jr,"JOBS_FILE",Path(self.tmp.name)/"j.json"),patch.object(config,"PRINTER_ID","1")]:
+                  patch.object(jr,"JOBS_FILE",Path(self.tmp.name)/"j.json"),patch.object(config,"PRINTER_ID","1"),
+                  patch.object(user_keys,"KEYS_FILE",Path(self.tmp.name)/"k.json")]:
             p.start();self.addCleanup(p.stop)
         ar.load();jr.load()
         self.r=request();ar.put(123,self.r)
@@ -145,6 +150,19 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(ar.get(123));self.assertEqual(jr.get(123)["queue_id"],"9")
         self.assertNotIn("attachment_url",jr.get(123))
         self.client.add_to_queue.assert_awaited_once()
+
+    async def test_registered_author_key_uploads_and_queues(self):
+        author=client()
+        with patch("user_keys.client_for",return_value=(author,"mnowak")) as chooser:
+            self.assertEqual(await self.run_job(),"queued")
+        chooser.assert_called_with(30,self.client)
+        author.upload_file.assert_awaited_once();author.add_to_queue.assert_awaited_once()
+        self.client.upload_file.assert_not_awaited();self.client.add_to_queue.assert_not_awaited()
+        self.client.get_or_create_folder.assert_awaited_once()
+
+    async def test_without_author_key_service_client_is_used(self):
+        self.assertEqual(await self.run_job(),"queued")
+        self.client.upload_file.assert_awaited_once();self.client.add_to_queue.assert_awaited_once()
 
     async def test_failed_upload_preserves_request_without_job(self):
         self.client.upload_file.side_effect=OSError("network")

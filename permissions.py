@@ -13,5 +13,8 @@ def can_approve(member):
 
 
 def can_clear_plate(member):
-    return member is not None and (member.id in config.SUPERUSER_IDS
-        or bool(config.APPROVER_ID and member.id == config.APPROVER_ID))
+    # Zwolnienie stołu: każdy, kto może zatwierdzać (superuserzy, rola Drukarz z
+    # APPROVER_ROLE_IDS), oraz dotychczasowy pojedynczy APPROVER_ID.
+    if member is None or getattr(member, "bot", False):
+        return False
+    return can_approve(member) or bool(config.APPROVER_ID and member.id == config.APPROVER_ID)

@@ -50,6 +50,7 @@ EXTENSIONS = [
     "cogs.commands",    # !queue, !status, !printers, !pingbuddy
     "cogs.monitor",     # printer poll loop + notifications
     "cogs.printer_notifications",  # independent REST polling; no webhook listener
+    "cogs.api_keys",    # /klucz_api — klucze API członków (autorstwo w Bambuddy)
 ]
 
 

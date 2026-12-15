@@ -14,6 +14,7 @@ from utils import download_url, build_ams_mapping
 from printers import job_printer, select
 from color_names import color_description
 from job_details import discord_upload_name
+import user_keys
 
 log = logging.getLogger("bambuddy-bot")
 
@@ -109,6 +110,8 @@ async def run(bambuddy, request, thread, message, confirm_filament=False):
         return "uncertain"
 
     previous_fingerprint = request.get("ams_fingerprint") if confirm_filament else None
+    # Wariant B: plik i zadanie trafiają do Bambuddy kluczem autora zgłoszenia, jeśli go zarejestrował.
+    author, author_login = user_keys.client_for(request.get("user_id"), bambuddy)
     try:
         printer = select(await bambuddy.get_printers(), job_printer(request))
     except Exception:
@@ -128,12 +131,13 @@ async def run(bambuddy, request, thread, message, confirm_filament=False):
                 folder = await bambuddy.get_or_create_folder(config.UPLOAD_FOLDER_NAME)
                 # New requests carry the validated policy name; legacy ones keep the old prefix.
                 library_filename = request.get("library_filename") or discord_upload_name(request["filename"])
-                uploaded = await bambuddy.upload_file(path, library_filename, folder_id=folder)
+                uploaded = await author.upload_file(path, library_filename, folder_id=folder)
                 fid = uploaded.get("id") or uploaded.get("file_id")
                 if fid is None:
                     raise ValueError("Upload response missing ID")
                 remember(request, file_id=str(fid), folder_name=config.UPLOAD_FOLDER_NAME,
-                         library_filename=library_filename, source="discord")
+                         library_filename=library_filename, source="discord",
+                         bambuddy_author=author_login)
         except Exception as exc:
             log.warning("Download/upload failed for card %s: %s", request["message_id"], type(exc).__name__)
             await fail(message, request, "Nie udało się pobrać lub przesłać pliku. Możesz ponowić; jeżeli usunięto załącznik, zgłoś plik ponownie.")
@@ -168,7 +172,8 @@ async def run(bambuddy, request, thread, message, confirm_filament=False):
         await fail(message, request, "Nie udało się przygotować bezpiecznego zapisu kolejki. Nic nie wysłano; możesz ponowić.")
         return "retry"
     try:
-        item = await bambuddy.add_to_queue(job_printer(request), request["file_id"],
+        remember(request, bambuddy_author=author_login)
+        item = await author.add_to_queue(job_printer(request), request["file_id"],
             request["filename"], ams_mapping=mapping)
         job = store_queued(request, item)
     except Exception as exc:

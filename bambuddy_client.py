@@ -17,6 +17,13 @@ class BambuddyClient:
     def _url(self, path: str) -> str:
         return f"{self.base_url}/api/v1{path}"
 
+    async def get_me(self) -> dict:
+        """Właściciel klucza i uprawnienia, z których klucz faktycznie może korzystać."""
+        async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as session:
+            async with session.get(self._url("/auth/me")) as resp:
+                resp.raise_for_status()
+                return await resp.json()
+
     async def get_printers(self) -> list[dict]:
         async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as session:
             async with session.get(self._url("/printers/")) as resp:

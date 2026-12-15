@@ -173,6 +173,16 @@ Do nazwy w Bambuddy bot dokleja nick autora z serwera Discord (bez spacji, emoji
 `P1S_UchwytKameryV2_PETG_MichalNowak.gcode.3mf`. Niezgodny plik bot odrzuca i podaje powód oraz wzór poprawnej nazwy.
 Logika jest w `filename_policy.py`, a listy `MODELS` i `MATERIALS` są na początku pliku.
 
+## Autorstwo w Bambuddy: klucze API członków
+
+Bambuddy zapisuje jako autora pliku i zadania właściciela klucza API. Dlatego:
+
+- **Konto serwisowe:** `BAMBUDDY_API_KEY` w `.env` powinien należeć do osobnego konta Bambuddy (np. `discord-bot`), a nie do osoby. Uprawnienia klucza: Read Status, Add to queue, Manage library i Control Printer (zwalnianie stołu, anulowanie).
+- **Klucz członka:** każdy członek tworzy klucz na swoim koncie Bambuddy (Ustawienia → API Keys, opcje „Add to queue” i „Manage library”) i rejestruje go w bocie komendą `/klucz_api` (odpowiedź jest prywatna). Bot sprawdza przez `/auth/me`, że klucz należy do konta powiązanego z tą osobą (`/powiaz`) i ma `library:upload` oraz `queue:create`.
+- Zgłoszenie osoby z kluczem bot wysyła jej kluczem, więc w Bambuddy jest ona autorem. Pozostałe zgłoszenia idą przez konto serwisowe. Nick w nazwie pliku pozwala wtedy ustalić autora.
+- `/klucz_api_usun` usuwa własny klucz, a `/klucze_api` (administrator) pokazuje, kto go zarejestrował (bez kluczy).
+- Klucze leżą w `user_api_keys.json` (tryb 0600, poza Git). Grupy członków w Bambuddy potrzebują `api_keys:create`, żeby mogli utworzyć klucz.
+
 ## File Structure
 
 ```
