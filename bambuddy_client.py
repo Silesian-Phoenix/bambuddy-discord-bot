@@ -1,3 +1,4 @@
+import asyncio
 import aiohttp
 import aiofiles
 
@@ -11,48 +12,67 @@ class BambuddyClient:
             "X-API-Key": api_key,
             "Accept": "application/json",
         }
+        self._folder_lock = asyncio.Lock()
 
     def _url(self, path: str) -> str:
         return f"{self.base_url}/api/v1{path}"
 
+    async def get_me(self) -> dict:
+        """Właściciel klucza i uprawnienia, z których klucz faktycznie może korzystać."""
+        async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as session:
+            async with session.get(self._url("/auth/me")) as resp:
+                resp.raise_for_status()
+                return await resp.json()
+
     async def get_printers(self) -> list[dict]:
-        async with aiohttp.ClientSession(headers=self.headers) as session:
+        async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as session:
             async with session.get(self._url("/printers/")) as resp:
                 resp.raise_for_status()
                 return await resp.json()
 
     async def get_printer_status(self, printer_id: str) -> dict:
-        async with aiohttp.ClientSession(headers=self.headers) as session:
+        async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as session:
             async with session.get(self._url(f"/printers/{printer_id}/status")) as resp:
                 resp.raise_for_status()
                 return await resp.json()
 
     async def list_folders(self) -> list[dict]:
-        async with aiohttp.ClientSession(headers=self.headers) as session:
+        async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as session:
             async with session.get(self._url("/library/folders/")) as resp:
                 resp.raise_for_status()
                 return await resp.json()
 
+    async def get_current_print_user(self, printer_id: str) -> dict:
+        async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=5)) as session:
+            async with session.get(self._url(f"/printers/{printer_id}/current-print-user")) as resp:
+                resp.raise_for_status()
+                return await resp.json()
+
     async def create_folder(self, name: str) -> dict:
-        async with aiohttp.ClientSession(headers=self.headers) as session:
+        async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as session:
             async with session.post(self._url("/library/folders/"), json={"name": name}) as resp:
                 resp.raise_for_status()
                 return await resp.json()
 
     async def get_or_create_folder(self, name: str) -> str:
-        """Return the folder ID for *name*, creating it if it doesn't exist."""
-        folders = await self.list_folders()
-        for folder in folders:
-            if folder.get("name", "").lower() == name.lower():
-                return str(folder.get("id") or folder.get("folder_id"))
-        created = await self.create_folder(name)
-        return str(created.get("id") or created.get("folder_id"))
+        """Find one root folder, without creating duplicates for concurrent uploads."""
+        async with self._folder_lock:
+            folders = await self.list_folders()
+            matches = [f for f in folders if f.get("name", "").casefold() == name.casefold()
+                       and f.get("parent_id") is None]
+            if len(matches) > 1:
+                raise ValueError("Multiple matching root upload folders")
+            folder = matches[0] if matches else await self.create_folder(name)
+            folder_id = folder.get("id") or folder.get("folder_id")
+            if folder_id is None:
+                raise ValueError("Upload folder response missing ID")
+            return str(folder_id)
 
     async def upload_file(self, file_path: str, filename: str, folder_id: str | None = None) -> dict:
         url = self._url("/library/files")
         if folder_id:
             url += f"?folder_id={folder_id}"
-        async with aiohttp.ClientSession(headers=self.headers) as session:
+        async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=180)) as session:
             async with aiofiles.open(file_path, "rb") as f:
                 data = aiohttp.FormData()
                 data.add_field(
@@ -71,7 +91,7 @@ class BambuddyClient:
         Each dict has at minimum: 'id', 'type' (material name), 'color'.
         See _flatten_ams() below if Bambuddy's response structure differs.
         """
-        async with aiohttp.ClientSession(headers=self.headers) as session:
+        async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as session:
             async with session.get(self._url(f"/printers/{printer_id}/status")) as resp:
                 resp.raise_for_status()
                 data = await resp.json()
@@ -83,7 +103,7 @@ class BambuddyClient:
         Each dict has at minimum: 'index' (0-based int), 'type' (material name), 'color'.
         See _flatten_filaments() below if Bambuddy's response structure differs.
         """
-        async with aiohttp.ClientSession(headers=self.headers) as session:
+        async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as session:
             async with session.get(self._url(f"/library/files/{file_id}/filament-requirements")) as resp:
                 resp.raise_for_status()
                 data = await resp.json()
@@ -94,33 +114,44 @@ class BambuddyClient:
         payload: dict = {
             "printer_id": printer_id,
             "library_file_id": file_id,
+            # Match the UI's Queue mode: append, not ASAP priority insertion.
+            "insert_at_top": False,
+            "scheduled_time": None,
+            "manual_start": False,
         }
         if ams_mapping is not None:
             payload["ams_mapping"] = ams_mapping
-        async with aiohttp.ClientSession(headers=self.headers) as session:
+        async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=30)) as session:
             async with session.post(self._url("/queue/"), json=payload) as resp:
                 resp.raise_for_status()
                 return await resp.json()
 
-    async def get_queue(self, printer_id: str | None = None) -> list[dict]:
+    async def get_queue(self, printer_id: str | None = None, status: str | None = "pending") -> list[dict]:
         url = self._url("/queue/")
         if printer_id:
             url += f"?printer_id={printer_id}"
-            url += f"&status=pending"
-        async with aiohttp.ClientSession(headers=self.headers) as session:
+        if status:
+            url += ("&" if "?" in url else "?") + f"status={status}"
+        async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as session:
             async with session.get(url) as resp:
                 resp.raise_for_status()
                 return await resp.json()
 
     async def cancel_queue_item(self, item_id: str) -> None:
         """Remove a job from the print queue by its queue item ID."""
-        async with aiohttp.ClientSession(headers=self.headers) as session:
+        async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as session:
             async with session.post(self._url(f"/queue/{item_id}/cancel")) as resp:
                 resp.raise_for_status()
 
+    async def get_queue_item(self, item_id: str) -> dict:
+        async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as session:
+            async with session.get(self._url(f"/queue/{item_id}")) as resp:
+                resp.raise_for_status()
+                return await resp.json()
+
     async def clear_plate(self, printer_id: str) -> dict:
         """Send the clear-plate command to a printer."""
-        async with aiohttp.ClientSession(headers=self.headers) as session:
+        async with aiohttp.ClientSession(headers=self.headers, timeout=aiohttp.ClientTimeout(total=15)) as session:
             async with session.post(self._url(f"/printers/{printer_id}/clear-plate")) as resp:
                 resp.raise_for_status()
                 return await resp.json()

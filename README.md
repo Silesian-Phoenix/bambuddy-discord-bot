@@ -9,7 +9,7 @@ A Discord bot that integrates a **Forum channel** with [Bambuddy](https://wiki.b
 1. A user runs `!print` inside a forum thread with a `.gcode.3mf` file attached.
 2. **Superusers** → file is immediately uploaded to Bambuddy and added to the queue.
 3. **Everyone else** → bot posts an approval request pinging the configured approver, who reacts ✅ to approve or ❌ to deny.
-4. On approval: bot downloads the file, uploads it to Bambuddy (into a folder named after the forum thread), and queues it.
+4. On approval: bot downloads the file, uploads it to the shared root `Discord` folder in Bambuddy, and queues it. The folder is created on first upload if missing; existing files are not moved.
 5. The bot pings the submitter when their print **starts** and when it **finishes**.
 
 ---
@@ -152,10 +152,36 @@ All commands use the `!` prefix.
 
 1. Create a **Forum** channel in your Discord server and set `FORUM_CHANNEL_ID` to its ID.
 2. Users open a thread describing their print, attach their `.gcode.3mf`, and send `!print`.
-3. The bot uploads the file into a Bambuddy folder named after the thread title.
+3. The bot uploads every new file into the same root `Discord` folder in Bambuddy under the normalized name described in **Nazwy plików** below (legacy pending requests keep the old `[Discord] ` prefix). Move files manually later if needed. Queue submissions append at the back; they do not receive ASAP priority.
 4. The submitter is pinged when their print starts and again when it finishes (or errors).
 
 ---
+
+## Nazwy plików (wymagany schemat)
+
+Bot przyjmuje tylko pliki nazwane według schematu:
+
+```
+{MODEL}_{NazwaPliku}_{TWORZYWO}.gcode.3mf      np. P1S_UchwytKameryV2_PETG.gcode.3mf
+```
+
+- **MODEL**: `H2S`, `P1S`, `A1`, `X1C`. Musi się zgadzać z drukarką wybraną w `/drukuj`.
+- **NazwaPliku**: dowolne słowa. Bot składa je w PascalCase (`uchwyt_kamery v2` → `UchwytKameryV2`), usuwa polskie znaki i inne znaki spoza ASCII. Limit 40 znaków po normalizacji.
+- **TWORZYWO**: `PLA`, `PETG`, `ABS`, `ASA`, `TPU`, `PLACF`, `PETGCF` (myślnik jest usuwany: `PLA-CF` → `PLACF`). Musi się zgadzać z filamentem zapisanym w pliku (`Metadata/slice_info.config`). Kilka różnych tworzyw w jednym pliku jest odrzucane. Kilka kolorów tego samego tworzywa jest dozwolone.
+
+Do nazwy w Bambuddy bot dokleja nick autora z serwera Discord (bez spacji, emoji i polskich znaków, maks. 30 znaków; awaryjnie nazwę użytkownika):
+`P1S_UchwytKameryV2_PETG_MichalNowak.gcode.3mf`. Niezgodny plik bot odrzuca i podaje powód oraz wzór poprawnej nazwy.
+Logika jest w `filename_policy.py`, a listy `MODELS` i `MATERIALS` są na początku pliku.
+
+## Autorstwo w Bambuddy: klucze API członków
+
+Bambuddy zapisuje jako autora pliku i zadania właściciela klucza API. Dlatego:
+
+- **Konto serwisowe:** `BAMBUDDY_API_KEY` w `.env` powinien należeć do osobnego konta Bambuddy (np. `discord-bot`), a nie do osoby. Uprawnienia klucza: Read Status, Add to queue, Manage library i Control Printer (zwalnianie stołu, anulowanie).
+- **Klucz członka:** każdy członek tworzy klucz na swoim koncie Bambuddy (Ustawienia → API Keys, opcje „Add to queue” i „Manage library”) i rejestruje go w bocie komendą `/klucz_api` (odpowiedź jest prywatna). Bot sprawdza przez `/auth/me`, że klucz należy do konta powiązanego z tą osobą (`/powiaz`) i ma `library:upload` oraz `queue:create`.
+- Zgłoszenie osoby z kluczem bot wysyła jej kluczem, więc w Bambuddy jest ona autorem. Pozostałe zgłoszenia idą przez konto serwisowe. Nick w nazwie pliku pozwala wtedy ustalić autora.
+- `/klucz_api_usun` usuwa własny klucz, a `/klucze_api` (administrator) pokazuje, kto go zarejestrował (bez kluczy).
+- Klucze leżą w `user_api_keys.json` (tryb 0600, poza Git). Grupy członków w Bambuddy potrzebują `api_keys:create`, żeby mogli utworzyć klucz.
 
 ## File Structure
 
@@ -176,7 +202,85 @@ cogs/
 
 ---
 
+## Independent printer notifications (current)
+
+`cogs.printer_notifications` independently reads Bambuddy REST API for **all
+readable printers**, including prints started outside Discord. No webhook provider,
+administrator login, MQTT connection, or change to Bambuddy is required. The old
+receiver extension is no longer loaded (port 18085 is not opened by this version).
+Do not use the old `bot-notifications-switch.py` helper with this version.
+
+Supported: print start, successful completion, cancellation/abort, failed print,
+new HMS errors, and printer offline/online. There is **no AMS-management/drying
+notifier**. A print outcome comes from `/print-log/`, not a guessed FINISH/FAILED
+telemetry transition. Unknown authors are explicitly unknown. `/powiadomienia`
+shows API-read health, pending messages and recent delivered-message count.
+
+Cards use a colored status title, printer/file, duration/estimate, filament usage
+when reported, Bambuddy username and an inline photo. Finish photos are downloaded
+through authenticated API and checked against archive run start time and completion
+time (photo filenames on this installation use Europe/Warsaw). If unavailable,
+recent events may get a clearly labeled **current** camera snapshot; photos are
+best-effort, max 2 MB and at most one live capture per printer per 30 seconds.
+No camera stream or lights are controlled. Missing photo never blocks text.
+
+Notification cards use short photo labels (`Zdjęcie bieżące`, `Zdjęcie archiwalne`
+or `Bez zdjęcia`) and bold field labels. A local `user_mappings.json` file maps a
+Bambuddy login to a stable Discord user ID. The bot reloads valid file changes
+without a restart and uses the identity in notifications and `/kolejka`. Printer
+notifications ping only the mapped Discord user; role and `@everyone` mentions
+remain disabled. Example:
+
+```json
+{
+  "ajalowiecki": "123456789012345678"
+}
+```
+
+Administrators with Discord's **Manage Server** permission can manage the same
+file using `/powiaz konto_bambuddy osoba`, `/rozlacz konto_bambuddy` and
+`/powiazania`. The mapping changes display only; it grants no approval, queue or
+printer-control permissions. The file is local runtime state, ignored by Git and
+must not be replaced with a symlink. Invalid manual JSON is ignored for delivery:
+notifications retain the Bambuddy login and a sanitized warning is written to the
+service log.
+
+Polling waits 15 seconds after each pass; request/delivery time can add latency.
+Offline/online requires two successful API samples with changed `connected` value.
+An API timeout is **not** evidence that a printer is offline. First startup creates
+a quiet baseline: existing prints/old errors do not generate a notification flood.
+New history entries recover missed completions/cancellations and short prints.
+Transient errors/connectivity changes entirely between polls cannot be recovered.
+The history must remain available in Bambuddy; catch-up is bounded to 25,000 rows
+per pass and reports an error rather than silently skipping an overflow.
+
+`printer_notifications.json` contains atomic detector state and the durable outbox,
+is ignored by Git, and survives restart. Pending sends retry; interrupted sends
+search the last 100 Discord messages for a stable marker before resending. This
+reduces duplicate delivery but is not a strict exactly-once guarantee after a long
+outage or deletion of Discord messages. Sent records are retained for seven days.
+Do not remove/reset this state as a troubleshooting shortcut.
+
+The previous native Discord provider is **not modified** by deployment. Both may
+post until the operator disables the old provider after verifying a real event.
+Existing bot request cards/owner pings remain in their own threads; general printer
+notifications go to the configured channel (`FORUM_CHANNEL_ID`, a text channel on
+this installation). Deploying to an actual Forum channel requires a text destination.
+
 ## Troubleshooting
+
+**API access and `/plyta`**
+
+The bot already uses Bambuddy's REST API with `X-API-Key`. Plate-clear needs
+`can_control_printer`, status needs `can_read_status`, and queue writes need
+`can_queue`. Also check the key owner's permissions and printer restrictions.
+HTTP 401/403 now report authentication/permission errors without printing secrets;
+timeouts and other uncertain results are never automatically retried. Do not test
+plate-clear on a running printer: acknowledgement may release the next queued job.
+
+Notification-provider administration is not used by the independent notifier.
+The existing key needs status/history read access and camera access for photos.
+HTTP LAN transport is not encrypted; use a trusted network or configure HTTPS.
 
 **`!print` does nothing / bot doesn't respond**
 - Confirm you're using the command inside a Forum thread, not a regular channel.

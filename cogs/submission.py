@@ -1,195 +1,112 @@
-"""
-Handles the !print command.
-
-Superusers (SUPERUSER_IDS) → immediate download → upload → queue.
-Everyone else              → approval request posted; approver reacts to proceed.
-"""
-
-import logging
-import tempfile
+"""One durable card per submission, with legacy !print preserved."""
 import discord
-from discord.ext import commands
+import tempfile
 from pathlib import Path
-
+from discord.ext import commands
 import config
 import approval_registry
-import print_job
-from utils import (
-    is_gcode_3mf,
-    member_is_allowed,
-    is_superuser,
-    download_attachment,
-    sanitize_folder_name,
-)
-
-log = logging.getLogger("bambuddy-bot")
-
-_APPROVE_EMOJI = "✅"
-_DENY_EMOJI    = "❌"
+import maintenance
+from cards import job_card
+from utils import is_gcode_3mf, member_is_allowed, download_url
+from printers import printer_autocomplete
+from filename_policy import FilenameError, validate as validate_filename
 
 
 class SubmissionCog(commands.Cog):
-    def __init__(self, bot: commands.Bot):
+    def __init__(self, bot):
         self.bot = bot
-        approval_registry.load()
 
-    @property
-    def bambuddy(self):
-        return self.bot.bambuddy
-
-    # ── Command ───────────────────────────────────────────────────────────────
-
-    @commands.command(name="print", help="Submit a .gcode.3mf file for printing.")
-    async def print_cmd(self, ctx: commands.Context):
-        """Usage: attach a .gcode.3mf file to your !print message."""
-
-        # Must be inside a forum thread we're watching
-        if not isinstance(ctx.channel, discord.Thread):
-            await ctx.send(embed=discord.Embed(
-                title="❌ Wrong Channel",
-                description="Use `!print` inside a forum thread in the print-request channel.",
-                color=discord.Color.red(),
-            ))
+    @commands.hybrid_command(name="drukuj", aliases=["print"], description="Zgłoś plik .gcode.3mf na wybraną drukarkę.")
+    @discord.app_commands.describe(drukarka="Nazwa lub jednoznaczny model drukarki z Bambuddy", plik="Plik .gcode.3mf przygotowany dla wybranej drukarki")
+    @discord.app_commands.autocomplete(drukarka=printer_autocomplete)
+    @commands.guild_only()
+    @commands.cooldown(1, 10, commands.BucketType.user)
+    async def print_cmd(self, ctx, drukarka: str, plik: discord.Attachment):
+        if ctx.interaction:
+            await ctx.defer(ephemeral=True)
+        if maintenance.active():
+            await ctx.send("Trwa aktualizacja bota. Spróbuj za chwilę.")
             return
-
-        thread: discord.Thread = ctx.channel
-        if thread.parent_id != config.FORUM_CHANNEL_ID:
-            await ctx.send(embed=discord.Embed(
-                title="❌ Wrong Channel",
-                description="Use `!print` inside a forum thread in the print-request channel.",
-                color=discord.Color.red(),
-            ))
+        thread = ctx.channel
+        if not isinstance(thread, discord.Thread) or thread.parent_id != config.FORUM_CHANNEL_ID:
+            await ctx.send("Użyj /drukuj w wątku kanału przeznaczonego na wydruki. Tekstowo: `!print NazwaDrukarki` + załącznik.")
             return
-
-        # Role gate
-        member = ctx.author
-        if not member_is_allowed(member, config.ALLOWED_ROLE_IDS):
-            await ctx.send(embed=discord.Embed(
-                title="❌ Not Authorized",
-                description="You don't have the required role to submit print jobs.",
-                color=discord.Color.red(),
-            ))
+        if not member_is_allowed(ctx.author, config.ALLOWED_ROLE_IDS):
+            await ctx.send("Nie masz roli uprawniającej do zgłaszania wydruków.")
             return
-
-        # File attachment check
-        gcode_files = [a for a in ctx.message.attachments if is_gcode_3mf(a)]
-        if not gcode_files:
-            await ctx.send(embed=discord.Embed(
-                title="❌ No File Attached",
-                description="Attach a `.gcode.3mf` file to your `!print` message.",
-                color=discord.Color.red(),
-            ))
+        if not is_gcode_3mf(plik):
+            await ctx.send("Wybierz plik `.gcode.3mf`.")
             return
-
-        attachment = gcode_files[0]
-        filename   = attachment.filename
-        size_mb    = attachment.size / (1024 * 1024)
-        folder_name = sanitize_folder_name(thread.name)
-
-        # Size guard
-        if size_mb > config.MAX_FILE_SIZE_MB:
-            await ctx.send(embed=discord.Embed(
-                title="❌ File Too Large",
-                description=(
-                    f"`{filename}` is **{size_mb:.1f} MB** — "
-                    f"the limit is **{config.MAX_FILE_SIZE_MB:.0f} MB**."
-                ),
-                color=discord.Color.red(),
-            ))
+        if not ctx.interaction and len(ctx.message.attachments) != 1:
+            await ctx.send("Dołącz dokładnie jeden plik `.gcode.3mf`.")
             return
-
-        if is_superuser(member, config.SUPERUSER_IDS):
-            await self._process_immediately(ctx, thread, attachment, filename, size_mb, folder_name)
-        else:
-            await self._request_approval(ctx, thread, attachment, filename, size_mb, folder_name)
-
-    # ── Immediate path (superusers) ───────────────────────────────────────────
-
-    async def _process_immediately(
-        self,
-        ctx: commands.Context,
-        thread: discord.Thread,
-        attachment: discord.Attachment,
-        filename: str,
-        size_mb: float,
-        folder_name: str,
-    ) -> None:
-        status_msg = await ctx.send(embed=discord.Embed(
-            title="⏳ Processing Print Job",
-            description=f"Downloading `{filename}`…",
-            color=discord.Color.blurple(),
-        ))
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            local_path = str(Path(tmpdir) / filename)
+        a = plik
+        if a.size > config.MAX_FILE_SIZE_MB * 1048576:
+            await ctx.send(f"Plik przekracza limit {config.MAX_FILE_SIZE_MB:.0f} MB.")
+            return
+        if not (config.APPROVER_ROLE_IDS or config.APPROVER_ID or ctx.author.id in config.SUPERUSER_IDS):
+            await ctx.send("Nie skonfigurowano opiekuna wydruków. Skontaktuj się z administratorem.")
+            return
+        submission_id = ctx.interaction.id if ctx.interaction else ctx.message.id
+        if any(r.get("submission_id", r.get("source_message_id")) == submission_id for r in approval_registry.all_requests().values()):
+            await ctx.send("Ta wiadomość ma już oczekujące zgłoszenie.")
+            return
+        printer = await self.bot.printers.resolve(drukarka)
+        if ctx.interaction and a.size > thread.guild.filesize_limit:
+            await ctx.send("Plik przekracza limit załącznika bota na tym serwerze. Użyj `!print NazwaDrukarki` z załącznikiem.")
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "upload.gcode.3mf")
             try:
-                await download_attachment(attachment, local_path)
-                log.info("Downloaded %s (%.1f MB)", filename, size_mb)
-            except Exception as e:
-                log.exception("Download failed: %s", e)
-                await status_msg.edit(embed=discord.Embed(
-                    title="❌ Download Failed",
-                    description=f"Failed to download `{filename}`:\n```{e}```",
-                    color=discord.Color.red(),
-                ))
+                await download_url(a.url, path)
+            except Exception:
+                await ctx.send("Nie udało się pobrać załącznika do sprawdzenia. Spróbuj ponownie.")
                 return
+            try:
+                library_filename = validate_filename(a.filename, printer, path,
+                    getattr(ctx.author, "display_name", ""), getattr(ctx.author, "name", ""))
+            except FilenameError as exc:
+                await ctx.send(f"❌ Zgłoszenie odrzucone: {exc}")
+                return
+            await self._submit(ctx, thread, a, path, printer, submission_id, library_filename)
 
-            await print_job.run(
-                self.bambuddy, local_path, filename, size_mb,
-                folder_name, thread, ctx.author, status_msg,
-            )
-
-    # ── Approval path (regular users) ─────────────────────────────────────────
-
-    async def _request_approval(
-        self,
-        ctx: commands.Context,
-        thread: discord.Thread,
-        attachment: discord.Attachment,
-        filename: str,
-        size_mb: float,
-        folder_name: str,
-    ) -> None:
-        if not config.APPROVER_ID:
-            await ctx.send(embed=discord.Embed(
-                title="❌ Approval Not Configured",
-                description=(
-                    "Print approval is required but `APPROVER_ID` is not set. "
-                    "Ask an admin to configure it."
-                ),
-                color=discord.Color.red(),
-            ))
-            return
-
-        approver_mention = f"<@{config.APPROVER_ID}>"
-        embed = discord.Embed(
-            title="🔐 Print Approval Required",
-            color=discord.Color.orange(),
-        )
-        embed.add_field(name="File",         value=f"`{filename}`",      inline=False)
-        embed.add_field(name="Size",         value=f"{size_mb:.2f} MB", inline=True)
-        embed.add_field(name="Requested by", value=ctx.author.mention,  inline=True)
-        embed.set_footer(text=f"React {_APPROVE_EMOJI} to approve or {_DENY_EMOJI} to deny.")
-
-        request_msg = await ctx.send(content=approver_mention, embed=embed)
-        await request_msg.add_reaction(_APPROVE_EMOJI)
-        await request_msg.add_reaction(_DENY_EMOJI)
-
-        approval_registry.add(
-            message_id=request_msg.id,
-            thread_id=thread.id,
-            guild_id=thread.guild.id,
-            user_id=ctx.author.id,
-            filename=filename,
-            attachment_url=attachment.url,
-            size_bytes=attachment.size,
-            folder_name=folder_name,
-        )
-        log.info(
-            "Approval request posted for %s (message_id=%s user=%s)",
-            filename, request_msg.id, ctx.author,
-        )
+    async def _submit(self, ctx, thread, a, path, printer, submission_id, library_filename):
+        request = dict(thread_id=thread.id, guild_id=thread.guild.id, user_id=ctx.author.id,
+            filename=library_filename, original_filename=a.filename, size_bytes=a.size,
+            state="pending", printer_id=str(printer["id"]),
+            printer_name=printer.get("name"), printer_model=printer.get("model"))
+        # Send without controls; persist before allowing any decision.
+        mentions = " ".join(f"<@&{r}>" for r in config.APPROVER_ROLE_IDS)
+        if not mentions and config.APPROVER_ID:
+            mentions = f"<@{config.APPROVER_ID}>"
+        send_options = dict(content=mentions if ctx.author.id not in config.SUPERUSER_IDS else None,
+            embed=job_card(request), allowed_mentions=discord.AllowedMentions(
+                roles=[discord.Object(id=r) for r in config.APPROVER_ROLE_IDS],
+                users=[discord.Object(id=config.APPROVER_ID)] if config.APPROVER_ID else []))
+        if ctx.interaction:
+            # Slash attachments have no durable source message. Attach to the public card
+            # now, so approval can refresh its URL days later without an interaction token.
+            upload = discord.File(path, filename=library_filename)
+            try:
+                message = await thread.send(**send_options, file=upload)
+            finally:
+                upload.close()
+            source_id, attachment = message.id, message.attachments[0]
+        else:
+            message = await thread.send(**send_options)
+            source_id, attachment = ctx.message.id, a
+        approval_registry.add(message.id, thread.id, thread.guild.id, ctx.author.id, library_filename,
+            attachment.url, a.size, config.UPLOAD_FOLDER_NAME, source_message_id=source_id,
+            attachment_id=attachment.id, submission_id=submission_id, printer_id=str(printer["id"]),
+            printer_name=printer.get("name"), printer_model=printer.get("model"),
+            original_filename=a.filename, library_filename=library_filename)
+        cog = self.bot.get_cog("ApprovalsCog")
+        await cog.refresh(message, approval_registry.get(message.id))
+        if ctx.interaction:
+            await ctx.send(f"Zgłoszenie zapisane: {message.jump_url}", ephemeral=True)
+        if ctx.author.id in config.SUPERUSER_IDS:
+            await cog.decide(message.id, thread.id, thread.guild, ctx.author.id, True)
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot):
     await bot.add_cog(SubmissionCog(bot))
