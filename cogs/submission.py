@@ -9,6 +9,7 @@ import maintenance
 from cards import job_card
 from utils import is_gcode_3mf, member_is_allowed, download_url
 from printers import printer_autocomplete
+from filename_policy import FilenameError, validate as validate_filename
 
 
 class SubmissionCog(commands.Cog):
@@ -51,8 +52,28 @@ class SubmissionCog(commands.Cog):
             await ctx.send("Ta wiadomość ma już oczekujące zgłoszenie.")
             return
         printer = await self.bot.printers.resolve(drukarka)
+        if ctx.interaction and a.size > thread.guild.filesize_limit:
+            await ctx.send("Plik przekracza limit załącznika bota na tym serwerze. Użyj `!print NazwaDrukarki` z załącznikiem.")
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "upload.gcode.3mf")
+            try:
+                await download_url(a.url, path)
+            except Exception:
+                await ctx.send("Nie udało się pobrać załącznika do sprawdzenia. Spróbuj ponownie.")
+                return
+            try:
+                library_filename = validate_filename(a.filename, printer, path,
+                    getattr(ctx.author, "display_name", ""), getattr(ctx.author, "name", ""))
+            except FilenameError as exc:
+                await ctx.send(f"❌ Zgłoszenie odrzucone: {exc}")
+                return
+            await self._submit(ctx, thread, a, path, printer, submission_id, library_filename)
+
+    async def _submit(self, ctx, thread, a, path, printer, submission_id, library_filename):
         request = dict(thread_id=thread.id, guild_id=thread.guild.id, user_id=ctx.author.id,
-            filename=a.filename, size_bytes=a.size, state="pending", printer_id=str(printer["id"]),
+            filename=library_filename, original_filename=a.filename, size_bytes=a.size,
+            state="pending", printer_id=str(printer["id"]),
             printer_name=printer.get("name"), printer_model=printer.get("model"))
         # Send without controls; persist before allowing any decision.
         mentions = " ".join(f"<@&{r}>" for r in config.APPROVER_ROLE_IDS)
@@ -65,25 +86,20 @@ class SubmissionCog(commands.Cog):
         if ctx.interaction:
             # Slash attachments have no durable source message. Attach to the public card
             # now, so approval can refresh its URL days later without an interaction token.
-            if a.size > thread.guild.filesize_limit:
-                await ctx.send("Plik przekracza limit załącznika bota na tym serwerze. Użyj `!print NazwaDrukarki` z załącznikiem.")
-                return
-            with tempfile.TemporaryDirectory() as tmp:
-                path = str(Path(tmp) / "upload.gcode.3mf")
-                await download_url(a.url, path)
-                upload = discord.File(path, filename=a.filename)
-                try:
-                    message = await thread.send(**send_options, file=upload)
-                finally:
-                    upload.close()
+            upload = discord.File(path, filename=library_filename)
+            try:
+                message = await thread.send(**send_options, file=upload)
+            finally:
+                upload.close()
             source_id, attachment = message.id, message.attachments[0]
         else:
             message = await thread.send(**send_options)
             source_id, attachment = ctx.message.id, a
-        approval_registry.add(message.id, thread.id, thread.guild.id, ctx.author.id, a.filename,
+        approval_registry.add(message.id, thread.id, thread.guild.id, ctx.author.id, library_filename,
             attachment.url, a.size, config.UPLOAD_FOLDER_NAME, source_message_id=source_id,
             attachment_id=attachment.id, submission_id=submission_id, printer_id=str(printer["id"]),
-            printer_name=printer.get("name"), printer_model=printer.get("model"))
+            printer_name=printer.get("name"), printer_model=printer.get("model"),
+            original_filename=a.filename, library_filename=library_filename)
         cog = self.bot.get_cog("ApprovalsCog")
         await cog.refresh(message, approval_registry.get(message.id))
         if ctx.interaction:

@@ -126,7 +126,8 @@ async def run(bambuddy, request, thread, message, confirm_filament=False):
                 # Also applies to old pending requests that have not uploaded yet.
                 # Existing file_id values are reused; no old files are moved.
                 folder = await bambuddy.get_or_create_folder(config.UPLOAD_FOLDER_NAME)
-                library_filename = discord_upload_name(request["filename"])
+                # New requests carry the validated policy name; legacy ones keep the old prefix.
+                library_filename = request.get("library_filename") or discord_upload_name(request["filename"])
                 uploaded = await bambuddy.upload_file(path, library_filename, folder_id=folder)
                 fid = uploaded.get("id") or uploaded.get("file_id")
                 if fid is None:

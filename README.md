@@ -152,10 +152,26 @@ All commands use the `!` prefix.
 
 1. Create a **Forum** channel in your Discord server and set `FORUM_CHANNEL_ID` to its ID.
 2. Users open a thread describing their print, attach their `.gcode.3mf`, and send `!print`.
-3. The bot uploads every new file into the same root `Discord` folder in Bambuddy, with a `[Discord] ` filename prefix visible in the queue. Move files manually later if needed. Queue submissions append at the back; they do not receive ASAP priority.
+3. The bot uploads every new file into the same root `Discord` folder in Bambuddy under the normalized name described in **Nazwy plików** below (legacy pending requests keep the old `[Discord] ` prefix). Move files manually later if needed. Queue submissions append at the back; they do not receive ASAP priority.
 4. The submitter is pinged when their print starts and again when it finishes (or errors).
 
 ---
+
+## Nazwy plików (wymagany schemat)
+
+Bot przyjmuje tylko pliki nazwane według schematu:
+
+```
+{MODEL}_{NazwaPliku}_{TWORZYWO}.gcode.3mf      np. P1S_UchwytKameryV2_PETG.gcode.3mf
+```
+
+- **MODEL**: `H2S`, `P1S`, `A1`, `X1C`. Musi się zgadzać z drukarką wybraną w `/drukuj`.
+- **NazwaPliku**: dowolne słowa. Bot składa je w PascalCase (`uchwyt_kamery v2` → `UchwytKameryV2`), usuwa polskie znaki i inne znaki spoza ASCII. Limit 40 znaków po normalizacji.
+- **TWORZYWO**: `PLA`, `PETG`, `ABS`, `ASA`, `TPU`, `PLACF`, `PETGCF` (myślnik jest usuwany: `PLA-CF` → `PLACF`). Musi się zgadzać z filamentem zapisanym w pliku (`Metadata/slice_info.config`). Kilka różnych tworzyw w jednym pliku jest odrzucane. Kilka kolorów tego samego tworzywa jest dozwolone.
+
+Do nazwy w Bambuddy bot dokleja nick autora z serwera Discord (bez spacji, emoji i polskich znaków, maks. 30 znaków; awaryjnie nazwę użytkownika):
+`P1S_UchwytKameryV2_PETG_MichalNowak.gcode.3mf`. Niezgodny plik bot odrzuca i podaje powód oraz wzór poprawnej nazwy.
+Logika jest w `filename_policy.py`, a listy `MODELS` i `MATERIALS` są na początku pliku.
 
 ## File Structure
 

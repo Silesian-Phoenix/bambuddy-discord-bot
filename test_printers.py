@@ -113,15 +113,15 @@ class RoutingTests(PipelineTests):
         channel.id=10;channel.parent_id=90;channel.guild=NS(id=20,filesize_limit=1000000);channel.name="test"
         msg=NS(id=555,attachments=[NS(id=556,url="https://invalid.example/persisted")],jump_url="https://discord.com/channels/20/10/555")
         channel.send=AsyncMock(return_value=msg)
-        author=NS(id=30,roles=[])
+        author=NS(id=30,roles=[],display_name="Jakub Gurgul",name="vers1211")
         ctx=NS(interaction=NS(id=500),channel=channel,author=author,guild=channel.guild,
             defer=AsyncMock(),send=AsyncMock())
-        a=NS(id=3,url="https://invalid.example/source",filename="test.gcode.3mf",size=10)
+        a=NS(id=3,url="https://invalid.example/source",filename="P1S_test_PLA.gcode.3mf",size=10)
         approvals=NS(refresh=AsyncMock(),decide=AsyncMock())
         bot=NS(printers=NS(resolve=AsyncMock(return_value=CATALOG[0])),get_cog=Mock(return_value=approvals))
         async def download(url,path):
-            from pathlib import Path
-            Path(path).write_bytes(b'test')
+            from test_filename_policy import write_3mf
+            write_3mf(path,["PLA"])
         with patch.multiple(config,FORUM_CHANNEL_ID=90,ALLOWED_ROLE_IDS=set(),APPROVER_ROLE_IDS=[5],SUPERUSER_IDS=set()),patch.dict(SubmissionCog.print_cmd.callback.__globals__,download_url=download):
             await SubmissionCog.print_cmd.callback(SubmissionCog(bot),ctx,"Bambi",a)
         r=ar.get(555)
@@ -129,6 +129,8 @@ class RoutingTests(PipelineTests):
         self.assertEqual((r["printer_id"],r["source_message_id"],r["attachment_id"]),("4",555,556))
         approvals.decide.assert_not_awaited()
         self.assertIn("file",channel.send.await_args.kwargs)
+        self.assertEqual(r["library_filename"],"P1S_Test_PLA_JakubGurgul.gcode.3mf")
+        self.assertEqual(r["original_filename"],"P1S_test_PLA.gcode.3mf")
 
 
 class SlashTests(unittest.IsolatedAsyncioTestCase):
