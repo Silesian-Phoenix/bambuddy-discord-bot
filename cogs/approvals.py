@@ -8,7 +8,7 @@ import approval_registry
 import job_registry
 import print_job
 import maintenance
-from cards import job_card
+from cards import job_card, quote
 from permissions import can_approve
 
 log = logging.getLogger("bambuddy-bot")
@@ -137,7 +137,8 @@ class ApprovalsCog(commands.Cog):
                 approval_registry.put(mid, request)
                 await message.edit(content=None, embed=job_card(request, detail=reason or "Odrzucone przez opiekuna."), view=None)
                 approval_registry.remove(mid)
-                await thread.send(f"<@{request['user_id']}> — zgłoszenie odrzucone. Szczegóły: {message.jump_url}",
+                await thread.send(f"<@{request['user_id']}> — zgłoszenie odrzucone.\n"
+                    f"{quote(request['detail'], 600)}\nKarta: {message.jump_url}",
                     allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=request["user_id"])]))
                 return "Zgłoszenie odrzucone."
             if request.get("state") == "rejected":

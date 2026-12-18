@@ -26,6 +26,12 @@ def safe(value, limit=200):
     return discord.utils.escape_markdown(discord.utils.escape_mentions(str(value)))[:limit]
 
 
+def quote(text, limit=1000):
+    """Bold block quote for embed fields (field values are capped at 1024 chars)."""
+    lines = [line.strip() for line in safe(text, limit).splitlines() if line.strip()]
+    return "\n".join(f"> **{line}**" for line in lines) or "> **Odrzucone przez opiekuna.**"
+
+
 def duration(minutes):
     minutes = max(0, int(minutes))
     h, m = divmod(minutes, 60)
@@ -37,7 +43,10 @@ def job_card(job, state=None, detail=None, telemetry=None):
     title, color = STATES.get(state, STATES["unknown"])
     embed = discord.Embed(title=title, color=color,
         description=safe(job.get("filename", "Wydruk"), 250))
-    if detail:
+    if detail and state == "rejected":
+        # Reason first and quoted, so it is the first thing the submitter sees.
+        embed.add_field(name="📝 Powód odrzucenia", value=quote(detail), inline=False)
+    elif detail:
         embed.description += "\n\n" + safe(detail, 1400)
     embed.add_field(name="Zgłaszający", value=f"<@{int(job['user_id'])}>")
     name = job.get("printer_name") or (f"Drukarka #{job['printer_id']}" if job.get("printer_id") else "Starsze zgłoszenie — drukarka z konfiguracji")
@@ -55,7 +64,8 @@ def job_card(job, state=None, detail=None, telemetry=None):
     if job.get("ams_text"):
         embed.add_field(name="Przypisanie AMS", value=safe(humanize_ams_text(job["ams_text"]), 1000), inline=False)
     if job.get("approved_by"):
-        embed.add_field(name="Decyzja opiekuna", value=f"<@{int(job['approved_by'])}>")
+        embed.add_field(name="Odrzucił(a)" if state == "rejected" else "Decyzja opiekuna",
+            value=f"<@{int(job['approved_by'])}>")
     if telemetry and state in ("printing", "paused"):
         if isinstance(telemetry.get("progress"), (int, float)):
             p = max(0, min(100, int(telemetry["progress"])))
