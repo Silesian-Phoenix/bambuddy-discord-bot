@@ -339,6 +339,16 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             await view.confirm.callback(interaction)
         api.clear_plate.assert_not_awaited()
 
+    async def test_plate_allowed_after_failed_print(self):
+        api=NS(get_printer_status=AsyncMock(return_value={"state":"FAILED","connected":True}),clear_plate=AsyncMock())
+        view=ConfirmAction(NS(bambuddy=api),31,20,"plate",printer_id="2")
+        member=NS(id=31)
+        interaction=NS(user=member,guild_id=20,guild=NS(fetch_member=AsyncMock(return_value=member)),
+            response=NS(defer=AsyncMock()),followup=NS(send=AsyncMock()),edit_original_response=AsyncMock())
+        with patch.object(config,"SUPERUSER_IDS",{31}):
+            await view.confirm.callback(interaction)
+        api.clear_plate.assert_awaited_once_with("2")
+
 
 if __name__ == "__main__":
     unittest.main()

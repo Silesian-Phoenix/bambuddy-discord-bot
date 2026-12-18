@@ -60,8 +60,9 @@ class ConfirmAction(discord.ui.View):
                     if not can_clear_plate(member):
                         await interaction.followup.send("Nie masz uprawnień operatora.", ephemeral=True)
                         return
+                    # FAILED = nieudany lub anulowany wydruk: na płycie też zostaje plastik do usunięcia.
                     status = await self.cog.bambuddy.get_printer_status(self.printer_id)
-                    if status.get("connected") is False or str(status.get("state", "")).lower() not in ("idle", "finish", "finished", "completed"):
+                    if status.get("connected") is False or str(status.get("state", "")).lower() not in ("idle", "finish", "finished", "completed", "failed"):
                         await interaction.followup.send("Stan drukarki nie pozwala bezpiecznie potwierdzić pustej płyty.", ephemeral=True)
                         return
                     self.used = True  # No automatic repeat after an ambiguous response.
